@@ -1,66 +1,90 @@
-# Axon 0.5
+# Axon 0.6
 
-Librería de IA de **ecosistema cerrado** para Sea / Whale.
+Librería de **IA de ecosistema cerrado** para [Sea](https://github.com) / Whale.
 
-- **Whale** implementa el modelo, el entrenamiento y la inferencia.
-- Los **kernels de rendimiento** viven fuera: WASM (CPU portable) y `.so` nativos (CPU/GPU).
-- Formato de pesos **plano y O(1)** al cargar.
+Whale programa, entrena y ejecuta el modelo. Los kernels de rendimiento viven aparte (WASM y `.so`), con el mismo rol de “acelerador”.
 
-```
-axon/
-  src/lib.whale           API Whale
-  wasm/kernels.wasm       kernels CPU (wasm_call)
-  accel/
-    axon_accel.h          ABI único
-    libaxon_cpu.so        CPU nativo -O3
-    libaxon_gl.so         OpenGL  (stub listo para shaders)
-    libaxon_cl.so         OpenCL  (stub listo para kernels CL)
-    libaxon_vk.so         Vulkan  (stub listo para compute)
-  examples/letters.whale  clasificador A/B/C entrenable
-  format/AXON_FORMAT.md
-  docs/DESIGN.md
-```
+## Qué incluye
 
-## Kernels al mismo nivel
+| Pieza | Descripción |
+|--------|-------------|
+| `src/lib.whale` | API: info, RNG, vec, relu, mse, argmax, wasm helpers |
+| `examples/letters.whale` | Clasificador A/B/C (3×5 → 6 → 3), **accuracy 3/3** |
+| `examples/gates.whale` | AND/OR/XOR multipsalida, **4/4 patrones** |
+| `wasm/kernels.wasm` | CPU portable: `relu_clip`, `mad`, `clamp`, `add`, `max2` |
+| `accel/libaxon_cpu.so` | Kernels nativos f32 `-O3` |
+| `accel/libaxon_{gl,cl,vk}.so` | Mismo ABI (stubs GPU listos para implementar) |
 
-| Backend | Artefacto | Cómo se usa |
-|---------|-----------|-------------|
-| **WASM CPU** | `wasm/kernels.wasm` | `wasm_call("wasm/kernels.wasm", "relu_clip", x)` |
-| **Native CPU** | `accel/libaxon_cpu.so` | `dlopen` / hostcall ABI |
-| **OpenGL** | `accel/libaxon_gl.so` | mismo ABI |
-| **OpenCL** | `accel/libaxon_cl.so` | mismo ABI |
-| **Vulkan** | `accel/libaxon_vk.so` | mismo ABI |
+## Rendimiento medido (Sea 0.14 · 2 cores · ~1 GB)
 
-Exports WASM: `relu_clip`, `mad`, `clamp`, `add`, `max2`.
+| Proyecto | Epochs | Train | Infer | RSS | Resultado |
+|----------|--------|-------|-------|-----|-----------|
+| **letters** | 500 | **~4 ms** | **~0 ms** | **~4.6 MB** | 3/3 letras |
+| **gates** | 1500 | **~40 ms** | — | **~4.7 MB** | 4/4 patrones |
 
-Exports nativos (todos los `.so`): `axon_matmul`, `axon_relu`, `axon_softmax`, `axon_sgd_step`, buffers, etc. Ver `accel/ABI.md`.
+Memoria: buffers `array(n)` (slots de 8 B), un bloque de pesos contiguo, sin listas enlazadas.
 
-## Uso rápido (Whale)
-
-```whale
-use "axon";   // cuando esté en whale_modules /
-
-axon_init();
-// el demo de letras reserva el modelo en main (ver limitación ptr)
-// examples/letters.whale  →  pred A=0 B=1 C=2
-```
+## Instalación
 
 ```bash
-sea exec examples/letters.whale main
+krill add axon
+# o
+krill add axon@0.6.0
 ```
 
-## Principios
+## Guía rápida
 
-1. Lógica de red solo en Whale.
-2. Kernels de rendimiento solo en WASM o `.so`.
-3. Mismo ABI para CPU nativo y GPU.
-4. Formato `.axon` con tablas de offsets → load O(1).
+### 1. Idea del modelo plano
 
-## Limitación conocida (Sea 0.14 / TVM 0.25)
+Un solo buffer de enteros (milli-units = valor × 1000):
 
-`store64` a través de un parámetro `ptr` de función no siempre persiste.
-Los ejemplos de entrenamiento mantienen el buffer del modelo en `main`.
+```
+[cabecera opcional][pesos capa0 W|b][pesos capa1 W|b]…
+```
+
+Acceso a peso `i`: `load64(m + (WBASE + i) * 8)` → **O(1)**.
+
+### 2. Patrón de entrenamiento (main)
+
+En Sea 0.14, `store64` a través de un **parámetro `ptr`** no siempre persiste.
+Por eso el train loop vive en `main` (o en el mismo ámbito que hizo el `array`).
+
+Esqueleto:
+
+1. `m = array(WBASE + nw)`
+2. Inicializar pesos
+3. Dataset en buffers `X`, `Y`
+4. Loop: forward → loss → backward SGD → update
+5. Inferencia con argmax / umbral
+
+Copia `examples/letters.whale` o `examples/gates.whale` y adapta tamaños.
+
+### 3. Kernels WASM
+
+```whale
+wasm_call("wasm/kernels.wasm", "relu_clip", x)
+wasm_call("wasm/kernels.wasm", "mad", a, b)
+```
+
+Coloca `wasm/kernels.wasm` relativo al cwd del `sea exec`.
+
+### 4. Aceleradores nativos
+
+Mismo ABI en `accel/ABI.md`. CPU real en `libaxon_cpu.so`; GL/CL/VK son stubs sustituibles.
+
+## Documentación
+
+- **[docs/GUIDE.md](docs/GUIDE.md)** — guía completa
+- **[format/AXON_FORMAT.md](format/AXON_FORMAT.md)** — layout O(1)
+- **[accel/ABI.md](accel/ABI.md)** — kernels nativos
+- **[wasm/README.md](wasm/README.md)** — exports WASM
+- **[docs/DESIGN.md](docs/DESIGN.md)** — arquitectura
+
+## Limitación conocida
+
+Sea / TVM 0.25: mutar memoria pasada como `ptr` a otra función puede no verse fuera.
+Solución: mutar en `main` o usar `array` local al mismo ámbito.
 
 ## Licencia
 
-MIT
+MIT · autor paquete: victios71
