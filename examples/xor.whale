@@ -1,0 +1,55 @@
+// Ejemplo: aprender XOR con axon (lógica 100% Whale)
+app XorDemo;
+route "/" = Home;
+
+use "axon";
+
+page Home {
+  title = "axon xor";
+  body = {
+    div { {axon_info()} }
+  };
+}
+
+fn main() i64 {
+  axon_init();
+  say(axon_info());
+
+  var m = axon_model_new();
+  axon_dense(m, 2, 4);
+  axon_relu(m);
+  axon_dense(m, 4, 1);
+  axon_model_loss(m, AXON_LOSS_MSE);
+
+  var opt = axon_sgd(50); // lr = 0.05 in milli
+
+  // dataset XOR in heap lists
+  var xs = @alloc(4 * 8);
+  var ys = @alloc(4 * 8);
+
+  // (0,0)->0 (0,1)->1 (1,0)->1 (1,1)->0
+  var x0 = axon_tensor_new(1, 2, AXON_F32); axon_t_set(x0, 0, 0); axon_t_set(x0, 1, 0);
+  var y0 = axon_tensor_new(1, 1, AXON_F32); axon_t_set(y0, 0, 0);
+  var x1 = axon_tensor_new(1, 2, AXON_F32); axon_t_set(x1, 0, 0); axon_t_set(x1, 1, 1000);
+  var y1 = axon_tensor_new(1, 1, AXON_F32); axon_t_set(y1, 0, 1000);
+  var x2 = axon_tensor_new(1, 2, AXON_F32); axon_t_set(x2, 0, 1000); axon_t_set(x2, 1, 0);
+  var y2 = axon_tensor_new(1, 1, AXON_F32); axon_t_set(y2, 0, 1000);
+  var x3 = axon_tensor_new(1, 2, AXON_F32); axon_t_set(x3, 0, 1000); axon_t_set(x3, 1, 1000);
+  var y3 = axon_tensor_new(1, 1, AXON_F32); axon_t_set(y3, 0, 0);
+
+  store(xs, x0); store(xs + 8, x1); store(xs + 16, x2); store(xs + 24, x3);
+  store(ys, y0); store(ys + 8, y1); store(ys + 16, y2); store(ys + 24, y3);
+
+  var loss = axon_train(m, opt, 20, 4, xs, ys);
+  say("last_loss=");
+  say(loss);
+
+  var pred = axon_forward(m, x1);
+  say("pred(0,1)=");
+  say(axon_t_get(pred, 0));
+
+  axon_save(m, "/tmp/xor.axon");
+  say("saved /tmp/xor.axon");
+  say(axon_info());
+  return 0;
+}

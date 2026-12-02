@@ -1,0 +1,217 @@
+app Letters;
+route "/" = Home;
+page Home { title = "letters"; body = { div { "axon letter classifier" } }; }
+
+fn rnd() i64 {
+  var s: ptr = read_file("/tmp/rs");
+  var x: i64 = to_int(s);
+  if (x < 1) { x = 17; }
+  x = x * 1664525 + 1013904223;
+  if (x < 0) { x = 0 - x; }
+  write_file("/tmp/rs", to_str(x));
+  return x;
+}
+
+fn main() i64 {
+  write_file("/tmp/rs", "17");
+  say("axon 0.5 letters · Whale train+run · wasm kernels in /wasm");
+
+  var WBASE: i64 = 80;
+  var max_w: i64 = 200;
+  var slots: i64 = WBASE + max_w + 4;
+  var m: ptr = @alloc(slots * 8);
+  var i: i64 = 0;
+  while (i < slots) { store64(m + i * 8, 0); i = i + 1; }
+
+  var in0: i64 = 15; var out0: i64 = 6;
+  var in1: i64 = 6; var out1: i64 = 3;
+  var nw: i64 = 0;
+  // layer0 weights at 0
+  var k: i64 = 0;
+  while (k < out0 * in0) {
+    store64(m + (WBASE + k) * 8, (rnd() % 101) - 50);
+    k = k + 1;
+  }
+  k = 0;
+  while (k < out0) {
+    store64(m + (WBASE + out0 * in0 + k) * 8, 0);
+    k = k + 1;
+  }
+  nw = out0 * in0 + out0;
+  var w1off: i64 = nw;
+  k = 0;
+  while (k < out1 * in1) {
+    store64(m + (WBASE + w1off + k) * 8, (rnd() % 101) - 50);
+    k = k + 1;
+  }
+  k = 0;
+  while (k < out1) {
+    store64(m + (WBASE + w1off + out1 * in1 + k) * 8, 0);
+    k = k + 1;
+  }
+  nw = nw + out1 * in1 + out1;
+  say("nw"); say(nw);
+
+  // data
+  var xA: ptr = @alloc(16 * 8); store64(xA, 15);
+  var xB: ptr = @alloc(16 * 8); store64(xB, 15);
+  var xC: ptr = @alloc(16 * 8); store64(xC, 15);
+  i = 0;
+  while (i < 15) {
+    store64(xA + (i + 1) * 8, 0);
+    store64(xB + (i + 1) * 8, 0);
+    store64(xC + (i + 1) * 8, 0);
+    i = i + 1;
+  }
+  store64(xA+2*8,1000);
+  store64(xA+4*8,1000); store64(xA+6*8,1000);
+  store64(xA+7*8,1000); store64(xA+8*8,1000); store64(xA+9*8,1000);
+  store64(xA+10*8,1000); store64(xA+12*8,1000);
+  store64(xA+13*8,1000); store64(xA+15*8,1000);
+  store64(xB+1*8,1000); store64(xB+2*8,1000);
+  store64(xB+4*8,1000); store64(xB+6*8,1000);
+  store64(xB+7*8,1000); store64(xB+8*8,1000);
+  store64(xB+10*8,1000); store64(xB+12*8,1000);
+  store64(xB+13*8,1000); store64(xB+14*8,1000);
+  store64(xC+2*8,1000); store64(xC+3*8,1000);
+  store64(xC+4*8,1000); store64(xC+7*8,1000); store64(xC+10*8,1000);
+  store64(xC+14*8,1000); store64(xC+15*8,1000);
+
+  var yA: ptr = @alloc(4*8); store64(yA,3); store64(yA+8,1000); store64(yA+16,0); store64(yA+24,0);
+  var yB: ptr = @alloc(4*8); store64(yB,3); store64(yB+8,0); store64(yB+16,1000); store64(yB+24,0);
+  var yC: ptr = @alloc(4*8); store64(yC,3); store64(yC+8,0); store64(yC+16,0); store64(yC+24,1000);
+
+  var h: ptr = @alloc(16*8); store64(h,6);
+  var o: ptr = @alloc(8*8); store64(o,3);
+  var dh: ptr = @alloc(16*8); store64(dh,6);
+
+  var lr: i64 = 50;
+  var ep: i64 = 0;
+  var last_loss: i64 = 0;
+  while (ep < 500) {
+    var sample: i64 = 0;
+    while (sample < 3) {
+      var x: ptr = xA; var y: ptr = yA;
+      if (sample == 1) { x = xB; y = yB; }
+      if (sample == 2) { x = xC; y = yC; }
+
+      // forward L0 + relu
+      var j: i64 = 0;
+      while (j < out0) {
+        var sum: i64 = load64(m + (WBASE + out0 * in0 + j) * 8);
+        var t: i64 = 0;
+        while (t < in0) {
+          sum = sum + load64(x + (t+1)*8) * load64(m + (WBASE + j*in0 + t)*8) / 1000;
+          t = t + 1;
+        }
+        if (sum < 0) { sum = 0; }
+        store64(h + (j+1)*8, sum);
+        j = j + 1;
+      }
+      // forward L1
+      j = 0;
+      while (j < out1) {
+        var sum2: i64 = load64(m + (WBASE + w1off + out1*in1 + j)*8);
+        var t2: i64 = 0;
+        while (t2 < in1) {
+          sum2 = sum2 + load64(h+(t2+1)*8) * load64(m + (WBASE + w1off + j*in1 + t2)*8) / 1000;
+          t2 = t2 + 1;
+        }
+        store64(o + (j+1)*8, sum2);
+        j = j + 1;
+      }
+      var loss: i64 = 0;
+      j = 0;
+      while (j < out1) {
+        var d: i64 = load64(o+(j+1)*8) - load64(y+(j+1)*8);
+        loss = loss + d * d;
+        j = j + 1;
+      }
+      last_loss = loss / 3;
+
+      // zero dh
+      j = 0;
+      while (j < out0) { store64(dh+(j+1)*8, 0); j = j + 1; }
+
+      // update L1 + accumulate dh
+      j = 0;
+      while (j < out1) {
+        var g: i64 = load64(o+(j+1)*8) - load64(y+(j+1)*8);
+        var bo: i64 = WBASE + w1off + out1*in1 + j;
+        store64(m + bo*8, load64(m+bo*8) - (g*lr)/1000);
+        var t3: i64 = 0;
+        while (t3 < in1) {
+          var hv: i64 = load64(h+(t3+1)*8);
+          var idx: i64 = WBASE + w1off + j*in1 + t3;
+          store64(m+idx*8, load64(m+idx*8) - ((g*hv/1000)*lr)/1000);
+          // dh
+          var w: i64 = load64(m+idx*8);
+          store64(dh+(t3+1)*8, load64(dh+(t3+1)*8) + g * load64(m + (WBASE + w1off + j*in1 + t3)*8) / 1000);
+          t3 = t3 + 1;
+        }
+        j = j + 1;
+      }
+      // relu mask on dh
+      j = 0;
+      while (j < out0) {
+        if (load64(h+(j+1)*8) <= 0) { store64(dh+(j+1)*8, 0); }
+        j = j + 1;
+      }
+      // update L0
+      j = 0;
+      while (j < out0) {
+        var g0: i64 = load64(dh+(j+1)*8);
+        var bo0: i64 = WBASE + out0*in0 + j;
+        store64(m+bo0*8, load64(m+bo0*8) - (g0*lr)/1000);
+        var t4: i64 = 0;
+        while (t4 < in0) {
+          var xv: i64 = load64(x+(t4+1)*8);
+          var idx0: i64 = WBASE + j*in0 + t4;
+          store64(m+idx0*8, load64(m+idx0*8) - ((g0*xv/1000)*lr)/1000);
+          t4 = t4 + 1;
+        }
+        j = j + 1;
+      }
+      sample = sample + 1;
+    }
+    ep = ep + 1;
+  }
+  say("loss"); say(last_loss);
+
+  // predict A B C
+  var s2: i64 = 0;
+  while (s2 < 3) {
+    var x: ptr = xA;
+    if (s2 == 1) { x = xB; }
+    if (s2 == 2) { x = xC; }
+    var j: i64 = 0;
+    while (j < out0) {
+      var sum: i64 = load64(m + (WBASE + out0*in0 + j)*8);
+      var t: i64 = 0;
+      while (t < in0) {
+        sum = sum + load64(x+(t+1)*8) * load64(m + (WBASE + j*in0 + t)*8) / 1000;
+        t = t + 1;
+      }
+      if (sum < 0) { sum = 0; }
+      store64(h+(j+1)*8, sum);
+      j = j + 1;
+    }
+    j = 0;
+    var best: i64 = 0; var bestv: i64 = 0 - 999999;
+    while (j < out1) {
+      var sum2: i64 = load64(m + (WBASE + w1off + out1*in1 + j)*8);
+      var t2: i64 = 0;
+      while (t2 < in1) {
+        sum2 = sum2 + load64(h+(t2+1)*8) * load64(m + (WBASE + w1off + j*in1 + t2)*8) / 1000;
+        t2 = t2 + 1;
+      }
+      if (sum2 > bestv) { bestv = sum2; best = j; }
+      j = j + 1;
+    }
+    say("pred"); say(best);
+    s2 = s2 + 1;
+  }
+  write_file("/tmp/letters.axon", "AXON-LETTERS trained nw="+to_str(nw)+" loss="+to_str(last_loss));
+  say("done");
+  return 0;
+}
