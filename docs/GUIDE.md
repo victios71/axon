@@ -1,92 +1,65 @@
-# Guía completa Axon 0.6
+# Guía Axon 0.7
 
-## 1. Conceptos
-
-- **Milli-units**: enteros donde `1000` ≈ `1.0`. Evita depender de f64 en el IR.
-- **Modelo plano**: un `array` de i64; pesos en índices fijos.
-- **Capas**: dense (W + bias) + relu in-place + salida.
-- **Kernels**: opcional WASM/`.so` para ops calientes; el demo de letras usa Whale puro + relu en CPU.
-
-## 2. Layout de memoria recomendado
+## Arquitectura
 
 ```
-WBASE = 64                    // espacio libre de cabecera
-L0:  out0 * in0  pesos  + out0 biases
-L1:  out1 * in1  pesos  + out1 biases
-nw = |L0| + |L1|
-m = array(WBASE + nw + 2)
+Whale: definir red, train, loss, .axon, KV
+   ├─ array[]  → máximo rendimiento (main)
+   └─ KV       → grafo + pesos portables entre fn/requests
+Aceleradores (mismo ABI):
+   libaxon_cl.so   OpenCL real (GPU o PoCL)
+   libaxon_cpu.so  CPU f32 -O3
+   wasm/kernels.wasm  fallback portable
 ```
 
-Índice del bias `j` de L0: `WBASE + out0*in0 + j`  
-Índice W[j,i] de L0: `WBASE + j*in0 + i`
+## Milli-units
 
-## 3. Forward (una capa dense + relu)
+`1000` ≈ `1.0`. Todo el train Whale usa i64.
 
-```
-for j in 0..out:
-  sum = bias[j]
-  for i in 0..in:
-    sum += x[i] * W[j,i] / 1000
-  if relu: sum = max(0, sum)
-  h[j] = sum
-```
+## Definir un modelo (KV)
 
-## 4. Backward SGD (2 capas)
-
-1. `g_out = pred - target`
-2. Actualizar W1, b1; acumular `dh`
-3. Enmascarar `dh` con relu (`h[j] <= 0 → 0`)
-4. Actualizar W0, b0 con `g0 = dh`
-
-`lr` típico: 50–100 (sobre milli-units).
-
-## 5. Proyecto letters (A/B/C)
-
-- Entrada: bitmap 3×5 (15 features), 1000 = píxel on
-- Red: 15 → 6 → relu → 3
-- 500 epochs, lr=50
-- Medido: ~4 ms train, 3/3 accuracy, ~4.6 MB RSS
-
-```bash
-cd examples   # con ../wasm/kernels.wasm o ./wasm/
-sea exec letters.whale main
+```whale
+axon_model_reset();
+axon_add_dense(in, hidden);
+axon_add_relu();
+axon_add_dense(hidden, out);
+axon_add_softmax(); // opcional
 ```
 
-## 6. Proyecto gates (AND/OR/XOR)
+Meta: `am:nops`, `am:nw`, `am:op0`… Pesos: `aw:0`…
 
-- Entrada: 2 bits; salida: 3 cabezas (AND, OR, XOR)
-- Red: 2 → 8 → relu → 3
-- 1500 epochs, lr=100
-- Medido: ~40 ms, 4/4 patrones correctos (umbral 500)
+## Forward / train
 
-## 7. Cómo crear tu proyecto
+- `axon_forward_kv(x, y, scratch)`
+- `axon_sgd_last(x, y_tgt, pred, lr)` — actualiza la última dense
+- Para backprop multi-capa completo, el patrón array en `letters.whale` / `gates.whale`
 
-1. Copia `letters.whale`
-2. Cambia `in0/out0/in1/out1` y el relleno de `X`/`Y`
-3. Ajusta `epochs` y `lr`
-4. Ejecuta `sea exec mi_proyecto.whale main`
+## .axon v7
 
-## 8. API lib (`use "axon"` cuando el paquete esté en whale_modules)
-
-| Función | Uso |
-|---------|-----|
-| `axon_info()` | banner de versión |
-| `axon_init()` / `axon_rand()` | RNG reproducible vía fichero seed |
-| `axon_slots(max_w)` | tamaño de buffer |
-| `axon_vget/vset/vlen` | vectores `[n, …]` |
-| `axon_relu_val` / `axon_wasm_relu` | activación |
-| `axon_mse` / `axon_argmax` | loss e inferencia |
-| `axon_dot` | producto interno milli-units |
-
-Las mutaciones del modelo (pesos) deben hacerse en el mismo ámbito que el `array`.
-
-## 9. Kernels
-
-Ver `wasm/README.md` y `accel/ABI.md`. Mismo nivel de empaquetado: portable (WASM) vs nativo (`.so`).
-
-## 10. Publicación / versiones
-
-```bash
-krill add axon@0.6.0
-krill info axon
 ```
+AXON7
+nops nw in out
+op in out woff
+...
+w0 w1 ... wn
+```
+
+`axon_save_axon(path, nops, nw, in, out)`
+
+## KV
+
+| API | Uso |
+|-----|-----|
+| `axon_kv_set/get` | genérico |
+| `axon_wset/wget` | pesos |
+| `axon_kv_save/load` | checkpoint JSON |
+| `axon_model_set/get` | meta del grafo |
+
+## OpenCL
+
+`axon_accel_init()` en el host C; vendor string = nombre del device.  
+Kernels compilados en runtime. Funciona con PoCL (CPU) y con ICDs de GPU.
+
+## Limitación Sea
+
+`store64` vía parámetro `ptr` puede no persistir. Preferir mutación en `main` o KV.

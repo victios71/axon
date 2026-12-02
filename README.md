@@ -1,90 +1,65 @@
-# Axon 0.6
+# Axon 0.7
 
-Librería de **IA de ecosistema cerrado** para [Sea](https://github.com) / Whale.
+IA de **ecosistema cerrado** para Sea / Whale: redes neuronales, math, formato `.axon`, control KV y **OpenCL real**.
 
-Whale programa, entrena y ejecuta el modelo. Los kernels de rendimiento viven aparte (WASM y `.so`), con el mismo rol de “acelerador”.
+## Novedades 0.7
 
-## Qué incluye
-
-| Pieza | Descripción |
-|--------|-------------|
-| `src/lib.whale` | API: info, RNG, vec, relu, mse, argmax, wasm helpers |
-| `examples/letters.whale` | Clasificador A/B/C (3×5 → 6 → 3), **accuracy 3/3** |
-| `examples/gates.whale` | AND/OR/XOR multipsalida, **4/4 patrones** |
-| `wasm/kernels.wasm` | CPU portable: `relu_clip`, `mad`, `clamp`, `add`, `max2` |
-| `accel/libaxon_cpu.so` | Kernels nativos f32 `-O3` |
-| `accel/libaxon_{gl,cl,vk}.so` | Mismo ABI (stubs GPU listos para implementar) |
-
-## Rendimiento medido (Sea 0.14 · 2 cores · ~1 GB)
-
-| Proyecto | Epochs | Train | Infer | RSS | Resultado |
-|----------|--------|-------|-------|-----|-----------|
-| **letters** | 500 | **~4 ms** | **~0 ms** | **~4.6 MB** | 3/3 letras |
-| **gates** | 1500 | **~40 ms** | — | **~4.7 MB** | 4/4 patrones |
-
-Memoria: buffers `array(n)` (slots de 8 B), un bloque de pesos contiguo, sin listas enlazadas.
+- **OpenCL real** (`accel/libaxon_cl.so`): matmul, relu, vecadd, sgd — probado con PoCL (CPU AVX) y listo para GPU ICD
+- **API amplia** en Whale: vectores, dense forward, relu/softmax, MSE, argmax, RNG
+- **Modelo por capas** (`axon_add_dense/relu/softmax`) con meta + pesos en **KV**
+- **`.axon` v7** escritura (`axon_save_axon`) + checkpoint KV (`axon_kv_save/load`)
+- Math milli-units + kernels **WASM**
+- Demos: `letters`, `gates`, `mlp_kv`, `save_load`
 
 ## Instalación
 
 ```bash
-krill add axon
-# o
-krill add axon@0.6.0
+krill add axon@0.7.0
 ```
+
+## Rendimiento orientativo
+
+| Demo | Qué | Tiempo | Notas |
+|------|-----|--------|--------|
+| letters | 15→6→3, 500 ep | ~4–20 ms | array, ~4.6 MB |
+| gates | AND/OR/XOR | ~15–40 ms | array |
+| mlp_kv | OR vía KV API | ~100–400 ms | KV más pesado |
+| OpenCL matmul | 2×3×2 | ok | libaxon_cl.so |
 
 ## Guía rápida
 
-### 1. Idea del modelo plano
-
-Un solo buffer de enteros (milli-units = valor × 1000):
-
-```
-[cabecera opcional][pesos capa0 W|b][pesos capa1 W|b]…
-```
-
-Acceso a peso `i`: `load64(m + (WBASE + i) * 8)` → **O(1)**.
-
-### 2. Patrón de entrenamiento (main)
-
-En Sea 0.14, `store64` a través de un **parámetro `ptr`** no siempre persiste.
-Por eso el train loop vive en `main` (o en el mismo ámbito que hizo el `array`).
-
-Esqueleto:
-
-1. `m = array(WBASE + nw)`
-2. Inicializar pesos
-3. Dataset en buffers `X`, `Y`
-4. Loop: forward → loss → backward SGD → update
-5. Inferencia con argmax / umbral
-
-Copia `examples/letters.whale` o `examples/gates.whale` y adapta tamaños.
-
-### 3. Kernels WASM
-
 ```whale
-wasm_call("wasm/kernels.wasm", "relu_clip", x)
-wasm_call("wasm/kernels.wasm", "mad", a, b)
+axon_init();
+axon_model_reset();
+axon_add_dense(2, 4);
+axon_add_relu();
+axon_add_dense(4, 1);
+// train: axon_forward_kv + axon_sgd_last (ver examples/)
+axon_save_axon("/tmp/m.axon", axon_model_get("nops"), axon_model_get("nw"), 2, 1);
+axon_kv_save("/tmp/m.json");
 ```
 
-Coloca `wasm/kernels.wasm` relativo al cwd del `sea exec`.
+Para **máxima velocidad**, usa buffers `array` en `main` (como `letters.whale`).  
+KV es ideal para **definir el grafo, checkpoints y control** entre requests.
 
-### 4. Aceleradores nativos
+## GPU / OpenCL
 
-Mismo ABI en `accel/ABI.md`. CPU real en `libaxon_cpu.so`; GL/CL/VK son stubs sustituibles.
+```bash
+# requiere ICD (GPU vendor o pocl)
+LD_LIBRARY_PATH=accel ./test_host   # o dlopen libaxon_cl.so
+```
+
+Kernels: `k_matmul`, `k_relu`, `k_vecadd`, `k_vecmul`, `k_sgd`, …
+
+En máquina con NVIDIA/AMD/Intel GPU, el mismo `.so` usa el dispositivo OpenCL disponible.
 
 ## Documentación
 
-- **[docs/GUIDE.md](docs/GUIDE.md)** — guía completa
-- **[format/AXON_FORMAT.md](format/AXON_FORMAT.md)** — layout O(1)
-- **[accel/ABI.md](accel/ABI.md)** — kernels nativos
-- **[wasm/README.md](wasm/README.md)** — exports WASM
-- **[docs/DESIGN.md](docs/DESIGN.md)** — arquitectura
-
-## Limitación conocida
-
-Sea / TVM 0.25: mutar memoria pasada como `ptr` a otra función puede no verse fuera.
-Solución: mutar en `main` o usar `array` local al mismo ámbito.
+- [docs/GUIDE.md](docs/GUIDE.md) — guía completa
+- [format/AXON_FORMAT.md](format/AXON_FORMAT.md)
+- [accel/ABI.md](accel/ABI.md)
+- [wasm/README.md](wasm/README.md)
 
 ## Licencia
 
-MIT · autor paquete: victios71
+MIT · victios71
