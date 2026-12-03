@@ -1,34 +1,27 @@
-# Axon WASM kernels (fallback CPU)
+# Axon WASM kernels (acelerador principal)
 
-Módulo portable para Sea: **mismo rol** que `libaxon_cpu.so`, sin `dlopen`.
+Compilados desde `kernels.wat` con `wat2wasm` (WAT → WASM).
 
-## Fichero
-
-`kernels.wasm` — empaquetado junto a la lib (`wasm/` en el paquete krill).
+Equivalente portable a los `.so` de CPU/OpenCL: **misma API lógica**, sin GPU ni dlopen.
 
 ## Exports
 
-| Nombre | Firma | Descripción |
-|--------|-------|-------------|
-| `relu_clip` | `(i32) -> i32` | `max(0, x)` |
-| `mad` | `(i32,i32) -> i32` | `a * b` |
-| `clamp` | `(i32,i32) -> i32` | clamp a `[0, hi]` |
-| `add` | `(i32,i32) -> i32` | `a + b` |
-| `max2` | `(i32,i32) -> i32` | `max(a,b)` |
+| Nombre | Args | Rol |
+|--------|------|-----|
+| relu_clip | i32→i32 | max(0,x) |
+| mad | a,b | a*b |
+| add / sub | a,b | aritmética |
+| max2 / min2 | a,b | comparación |
+| clamp | x,hi | [0,hi] |
+| abs | x | |x| |
+| dot_step | acc,a,b | acc + a*b/1000 |
+| sgd_step | w,g,lr | w - g*lr/1000 |
+| sigmoid_approx | x | sigmoid milli |
 
-## Whale
+## Rebuild
 
-```whale
-fn ax_wasm_relu(x: i64) i64 {
-  return wasm_call("wasm/kernels.wasm", "relu_clip", x);
-}
-fn ax_wasm_mad(a: i64, b: i64) i64 {
-  return wasm_call("wasm/kernels.wasm", "mad", a, b);
-}
+```bash
+wat2wasm kernels.wat -o kernels.wasm
 ```
 
-Ruta relativa al working directory del `sea exec` (o copia `wasm/` junto al `.whale`).
-
-## Nivel
-
-Equivale al backend **CPU nativo** en capacidad de *fallback*: no requiere GPU ni `.so`, corre donde Sea ejecute WASM.
+Rust `wasm32-unknown-unknown` es viable cuando el `rustc` del host coincide con el std; en este paquete el fuente canónico es **WAT** para máxima reproducibilidad en Sea.

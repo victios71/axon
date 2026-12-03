@@ -1,55 +1,29 @@
-# Axon 0.8
+# Axon 0.9
 
-**Redes neuronales** para Sea / Whale — ecosistema cerrado.
+Redes neuronales para **Sea / Whale**. Aceleradores **WASM primero**.
 
-No sustituye `std/math` ni builtins: aporta **train/infer**, formato **`.axon`**,
-checkpoints KV y aceleradores **OpenCL / WASM / CPU**.
+## Aceleradores
 
-## Por qué Axon (y no otra util-lib)
+| Backend | Artefacto | Rol |
+|---------|-----------|-----|
+| **WASM** | `wasm/kernels.wasm` | Principal · portable · `wasm_call` |
+| OpenCL | `accel/libaxon_cl.so` | Opcional GPU/PoCL |
+| CPU .so | `accel/libaxon_cpu.so` | Opcional host |
 
-Sea ya trae `std/str`, `std/array`, `log`, `uuid`, etc. Axon cubre el hueco de
-**ML práctico**: capas, forward, SGD, métricas, serialización y GPU/OpenCL.
+Kernels WASM: relu, mad, dot_step, sgd_step, sigmoid, clamp, …
 
-## Instalar
+## API
+
+- Vectores + dense forward + SGD
+- Activaciones: relu, sigmoid, softmax
+- Grafo KV: `add_dense/relu/sigmoid/softmax`
+- `axon_save_axon` (AXON9), checkpoint KV
+- Demos: `examples/letters.whale`, `gates.whale`
 
 ```bash
-krill add axon@0.8.0
+krill add axon@0.9.0
 ```
 
-## Dos caminos
-
-| Camino | Cuándo | Cómo |
-|--------|--------|------|
-| **array en main** | máximo rendimiento | `examples/letters.whale`, `gates.whale` |
-| **API KV** | grafo + checkpoint entre requests | `axon_add_dense`, `axon_forward_kv`, `axon_save_axon` |
-
-Limitación Sea/TVM: `store64` vía parámetro `ptr` no siempre persiste.
-Por eso el train multi-capa “de producción” vive en `main` con `array()`.
-
-## API (extracto)
-
-- Vectores: `axon_vfill/vget/vset/vcopy/vrelu/argmax/mse/mae/onehot`
-- Dense: `axon_dense_forward`, `axon_init_dense`, `axon_weight_count_dense`
-- Grafo KV: `axon_model_reset`, `axon_add_dense/relu/softmax`, `axon_forward_kv`
-- Persistencia: `axon_save_axon`, `axon_checkpoint`, `axon_restore`
-- Aceleradores: `accel/libaxon_cl.so` (OpenCL real), `wasm/kernels.wasm`
-
-## Demos medidos (0.6–0.7)
-
-| Demo | Resultado | Tiempo orientativo |
-|------|-----------|--------------------|
-| letters A/B/C | 3/3 | ~4–20 ms train |
-| gates AND/OR/XOR | 4/4 | ~15–40 ms |
-
-## OpenCL
-
-`libaxon_cl.so` compila kernels en runtime (PoCL CPU o GPU ICD).
-Ver `accel/ABI.md`.
-
-## Documentación
-
-- `docs/GUIDE.md` — guía completa
-- `format/AXON_FORMAT.md` — AXON8
-- `examples/` — letters, gates, mlp_kv
+Train rápido: pesos en `array()` dentro de `main` (ver examples).
 
 MIT · victios71

@@ -1,11 +1,8 @@
-// ============================================================
-// axon 0.8 — neural nets for Whale (closed ecosystem)
-// Primary path: array() weights in main (fast)
-// Secondary: KV meta for graph + checkpoints
-// Accelerators: OpenCL (libaxon_cl.so), WASM, CPU .so
-// ============================================================
+// axon 0.9 — neural nets for Whale
+// Accelerators: WASM (primary, portable) · OpenCL/CPU .so (optional host)
+// Format AXON9 · array-main train path · KV graph/checkpoints
 
-const AXON_VER = 8;
+const AXON_VER = 9;
 const OP_DENSE = 1;
 const OP_RELU = 2;
 const OP_SOFTMAX = 3;
@@ -14,18 +11,18 @@ const LOSS_MSE = 1;
 const LOSS_MAE = 2;
 
 fn axon_info() ptr {
-  return "axon 0.8 · NN train/infer · .axon · kv · opencl/wasm · ver=8";
+  return "axon 0.9 · NN · wasm kernels · .axon9 · opencl optional · ver=9";
 }
 fn axon_version() i64 { return AXON_VER; }
 
 fn axon_init() i64 {
-  write_file("/tmp/axon_seed", "23");
+  write_file("/tmp/axon_seed", "29");
   return 1;
 }
 fn axon_rand() i64 {
   var s: ptr = read_file("/tmp/axon_seed");
   var x: i64 = to_int(s);
-  if (x < 1) { x = 23; }
+  if (x < 1) { x = 29; }
   x = x * 1664525 + 1013904223;
   if (x < 0) { x = 0 - x; }
   write_file("/tmp/axon_seed", to_str(x));
@@ -37,7 +34,27 @@ fn axon_rand_range(lo: i64, hi: i64) i64 {
   return lo + (axon_rand() % span);
 }
 
-// ---- math (milli-units) ----
+// ---- WASM kernels (primary accelerator path) ----
+fn axon_wasm_path() ptr { return "wasm/kernels.wasm"; }
+fn axon_w_relu(x: i64) i64 { return wasm_call("wasm/kernels.wasm", "relu_clip", x); }
+fn axon_w_mad(a: i64, b: i64) i64 { return wasm_call("wasm/kernels.wasm", "mad", a, b); }
+fn axon_w_add(a: i64, b: i64) i64 { return wasm_call("wasm/kernels.wasm", "add", a, b); }
+fn axon_w_sub(a: i64, b: i64) i64 { return wasm_call("wasm/kernels.wasm", "sub", a, b); }
+fn axon_w_max2(a: i64, b: i64) i64 { return wasm_call("wasm/kernels.wasm", "max2", a, b); }
+fn axon_w_min2(a: i64, b: i64) i64 { return wasm_call("wasm/kernels.wasm", "min2", a, b); }
+fn axon_w_clamp(x: i64, hi: i64) i64 { return wasm_call("wasm/kernels.wasm", "clamp", x, hi); }
+fn axon_w_abs(x: i64) i64 { return wasm_call("wasm/kernels.wasm", "abs", x); }
+fn axon_w_dot_step(acc: i64, a: i64, b: i64) i64 {
+  return wasm_call("wasm/kernels.wasm", "dot_step", acc, a, b);
+}
+fn axon_w_sgd(w: i64, g: i64, lr: i64) i64 {
+  return wasm_call("wasm/kernels.wasm", "sgd_step", w, g, lr);
+}
+fn axon_w_sigmoid(x: i64) i64 {
+  return wasm_call("wasm/kernels.wasm", "sigmoid_approx", x);
+}
+
+// ---- pure whale math fallbacks ----
 fn axon_abs(x: i64) i64 { if (x < 0) { return 0 - x; } return x; }
 fn axon_max(a: i64, b: i64) i64 { if (a > b) { return a; } return b; }
 fn axon_min(a: i64, b: i64) i64 { if (a < b) { return a; } return b; }
@@ -47,14 +64,6 @@ fn axon_clamp(x: i64, lo: i64, hi: i64) i64 {
   return x;
 }
 fn axon_relu_val(x: i64) i64 { if (x < 0) { return 0; } return x; }
-fn axon_sign(x: i64) i64 {
-  if (x > 0) { return 1; }
-  if (x < 0) { return 0 - 1; }
-  return 0;
-}
-
-fn axon_wasm_relu(x: i64) i64 { return wasm_call("wasm/kernels.wasm", "relu_clip", x); }
-fn axon_wasm_mad(a: i64, b: i64) i64 { return wasm_call("wasm/kernels.wasm", "mad", a, b); }
 
 // ---- vectors [n, v0..] ----
 fn axon_vlen(v: ptr) i64 { return load64(v); }
@@ -81,7 +90,7 @@ fn axon_vdot(a: ptr, b: ptr) i64 {
   var s: i64 = 0;
   var i: i64 = 0;
   while (i < n) {
-    s = s + load64(a + (i + 1) * 8) * load64(b + (i + 1) * 8) / 1000;
+    s = axon_w_dot_step(s, load64(a + (i + 1) * 8), load64(b + (i + 1) * 8));
     i = i + 1;
   }
   return s;
@@ -90,7 +99,16 @@ fn axon_vrelu(v: ptr) i64 {
   var n: i64 = load64(v);
   var i: i64 = 0;
   while (i < n) {
-    if (load64(v + (i + 1) * 8) < 0) { store64(v + (i + 1) * 8, 0); }
+    store64(v + (i + 1) * 8, axon_w_relu(load64(v + (i + 1) * 8)));
+    i = i + 1;
+  }
+  return n;
+}
+fn axon_vsigmoid(v: ptr) i64 {
+  var n: i64 = load64(v);
+  var i: i64 = 0;
+  while (i < n) {
+    store64(v + (i + 1) * 8, axon_w_sigmoid(load64(v + (i + 1) * 8)));
     i = i + 1;
   }
   return n;
@@ -124,7 +142,7 @@ fn axon_mae(pred: ptr, tgt: ptr) i64 {
   var s: i64 = 0;
   var i: i64 = 0;
   while (i < n) {
-    s = s + axon_abs(load64(pred + (i + 1) * 8) - load64(tgt + (i + 1) * 8));
+    s = s + axon_w_abs(load64(pred + (i + 1) * 8) - load64(tgt + (i + 1) * 8));
     i = i + 1;
   }
   if (n < 1) { n = 1; }
@@ -162,7 +180,7 @@ fn axon_onehot(v: ptr, n: i64, cls: i64) i64 {
   return cls;
 }
 
-// dense forward: weights at flat `w` starting at woff (row-major out*in + biases)
+// dense forward using wasm dot_step
 fn axon_dense_forward(x: ptr, w: ptr, woff: i64, in_f: i64, out_f: i64, y: ptr) i64 {
   store64(y, out_f);
   var j: i64 = 0;
@@ -170,7 +188,7 @@ fn axon_dense_forward(x: ptr, w: ptr, woff: i64, in_f: i64, out_f: i64, y: ptr) 
     var sum: i64 = load64(w + (woff + out_f * in_f + j) * 8);
     var i: i64 = 0;
     while (i < in_f) {
-      sum = sum + load64(x + (i + 1) * 8) * load64(w + (woff + j * in_f + i) * 8) / 1000;
+      sum = axon_w_dot_step(sum, load64(x + (i + 1) * 8), load64(w + (woff + j * in_f + i) * 8));
       i = i + 1;
     }
     store64(y + (j + 1) * 8, sum);
@@ -179,7 +197,6 @@ fn axon_dense_forward(x: ptr, w: ptr, woff: i64, in_f: i64, out_f: i64, y: ptr) 
   return out_f;
 }
 
-// init dense block weights in flat buffer
 fn axon_init_dense(w: ptr, woff: i64, in_f: i64, out_f: i64, scale: i64) i64 {
   var k: i64 = 0;
   var n: i64 = out_f * in_f;
@@ -199,13 +216,19 @@ fn axon_weight_count_dense(in_f: i64, out_f: i64) i64 {
   return out_f * in_f + out_f;
 }
 
-// ---- KV graph / checkpoint ----
-fn axon_kv_set(key: ptr, val: i64) i64 { kv_set(key, to_str(val)); return val; }
-fn axon_kv_get(key: ptr) i64 { return to_int(kv_get(key)); }
-fn axon_wset(i: i64, v: i64) i64 { kv_set(concat("aw:", to_str(i)), to_str(v)); return v; }
-fn axon_wget(i: i64) i64 { return to_int(kv_get(concat("aw:", to_str(i)))); }
+// SGD update one weight via wasm
+fn axon_sgd_w(w: ptr, idx: i64, grad: i64, lr: i64) i64 {
+  var old: i64 = load64(w + idx * 8);
+  var nw: i64 = axon_w_sgd(old, grad, lr);
+  store64(w + idx * 8, nw);
+  return nw;
+}
+
+// ---- KV graph ----
 fn axon_model_set(key: ptr, v: i64) i64 { kv_set(concat("am:", key), to_str(v)); return v; }
 fn axon_model_get(key: ptr) i64 { return to_int(kv_get(concat("am:", key))); }
+fn axon_wset(i: i64, v: i64) i64 { kv_set(concat("aw:", to_str(i)), to_str(v)); return v; }
+fn axon_wget(i: i64) i64 { return to_int(kv_get(concat("aw:", to_str(i)))); }
 fn axon_model_reset() i64 {
   axon_model_set("nops", 0);
   axon_model_set("nw", 0);
@@ -246,6 +269,12 @@ fn axon_add_softmax() i64 {
   axon_model_set("nops", nops + 1);
   return nops;
 }
+fn axon_add_sigmoid() i64 {
+  var nops: i64 = axon_model_get("nops");
+  axon_model_set(concat("op", to_str(nops)), OP_SIGMOID);
+  axon_model_set("nops", nops + 1);
+  return nops;
+}
 
 fn axon_forward_kv(x: ptr, y: ptr, scratch: ptr) i64 {
   var nops: i64 = axon_model_get("nops");
@@ -263,7 +292,7 @@ fn axon_forward_kv(x: ptr, y: ptr, scratch: ptr) i64 {
         var sum: i64 = axon_wget(woff + out_f * in_f + j);
         var i: i64 = 0;
         while (i < in_f) {
-          sum = sum + axon_vget(scratch, i) * axon_wget(woff + j * in_f + i) / 1000;
+          sum = axon_w_dot_step(sum, axon_vget(scratch, i), axon_wget(woff + j * in_f + i));
           i = i + 1;
         }
         axon_vset(y, j, sum);
@@ -273,6 +302,7 @@ fn axon_forward_kv(x: ptr, y: ptr, scratch: ptr) i64 {
     }
     if (op == OP_RELU) { axon_vrelu(scratch); axon_vcopy(y, scratch); }
     if (op == OP_SOFTMAX) { axon_softmax_inplace(scratch); axon_vcopy(y, scratch); }
+    if (op == OP_SIGMOID) { axon_vsigmoid(scratch); axon_vcopy(y, scratch); }
     li = li + 1;
   }
   return axon_vlen(y);
@@ -283,7 +313,7 @@ fn axon_save_axon(path: ptr) i64 {
   var nw: i64 = axon_model_get("nw");
   var in_f: i64 = axon_model_get("in");
   var out_f: i64 = axon_model_get("out");
-  var out: ptr = concat("AXON8\n", concat(to_str(nops), " "));
+  var out: ptr = concat("AXON9\n", concat(to_str(nops), " "));
   out = concat(out, concat(to_str(nw), " "));
   out = concat(out, concat(to_str(in_f), " "));
   out = concat(out, concat(to_str(out_f), "\n"));
@@ -305,10 +335,8 @@ fn axon_save_axon(path: ptr) i64 {
   write_file(path, out);
   return nw;
 }
-
 fn axon_checkpoint(path: ptr) i64 { return kv_save(path); }
 fn axon_restore(path: ptr) i64 { return kv_load(path); }
-
 fn axon_accuracy_argmax(pred: ptr, label: i64) i64 {
   if (axon_argmax(pred) == label) { return 1; }
   return 0;
