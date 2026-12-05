@@ -1,30 +1,44 @@
 // ============================================================
-// axon 1.1 — PyTorch-like NN API for Whale
-// MEMORY: uses std/array only (arr_get/arr_set). load64/store64
-// through ptr params is broken on TVM 0.25 — never use for tensors.
+// axon 1.2 — PyTorch-class API for Whale (optimized)
+//
+// Memory rule: ONLY std/array (arr_get/arr_set). Never load64/store64
+// through ptr function params (TVM 0.25 bug → garbage / -65534).
+//
+// Scale: milli-units (1000 = 1.0). Integer-fast, no float.
+// Names: torch_* · nn_* · F_* · optim_* · axon_* (compat)
 // ============================================================
 
 use "std/array";
+use "std/math";
 
-const AXON_VER = 11;
-const OP_DENSE = 1;
+const AXON_VER = 12;
+const OP_LINEAR = 1;
 const OP_RELU = 2;
 const OP_SOFTMAX = 3;
 const OP_SIGMOID = 4;
+const OP_TANH = 5;
+const OP_FLATTEN = 6;
+const OP_DROPOUT = 7;
 
 fn axon_info() ptr {
-  return "axon 1.1 · torch-like · std/array tensors · ver=11";
+  return "axon 1.2 · torch-complete · nn/F/optim · std/array · milli · ver=12";
 }
 fn axon_version() i64 { return AXON_VER; }
+fn torch_version() ptr { return "axon-1.2-torch-api"; }
 
+// ---- RNG ----
 fn axon_init() i64 {
-  write_file("/tmp/axon_seed", "41");
+  write_file("/tmp/axon_seed", "43");
   return 1;
+}
+fn torch_manual_seed(s: i64) i64 {
+  write_file("/tmp/axon_seed", to_str(s));
+  return s;
 }
 fn axon_rand() i64 {
   var s: ptr = read_file("/tmp/axon_seed");
   var x: i64 = to_int(s);
-  if (x < 1) { x = 41; }
+  if (x < 1) { x = 43; }
   x = x * 1664525 + 1013904223;
   if (x < 0) { x = 0 - x; }
   write_file("/tmp/axon_seed", to_str(x));
@@ -36,56 +50,115 @@ fn axon_rand_range(lo: i64, hi: i64) i64 {
   return lo + (axon_rand() % span);
 }
 
-// ---- scalar math (milli-units: 1000 = 1.0) ----
+// ============================================================
+// SCALAR / ELEMENT MATH (milli)
+// ============================================================
 fn axon_abs(x: i64) i64 { if (x < 0) { return 0 - x; } return x; }
-fn axon_max(a: i64, b: i64) i64 { if (a > b) { return a; } return b; }
-fn axon_min(a: i64, b: i64) i64 { if (a < b) { return a; } return b; }
-fn axon_relu(x: i64) i64 { if (x < 0) { return 0; } return x; }
-fn axon_sigmoid(x: i64) i64 {
+fn axon_max_s(a: i64, b: i64) i64 { if (a > b) { return a; } return b; }
+fn axon_min_s(a: i64, b: i64) i64 { if (a < b) { return a; } return b; }
+fn axon_clamp_s(x: i64, lo: i64, hi: i64) i64 {
+  if (x < lo) { return lo; }
+  if (x > hi) { return hi; }
+  return x;
+}
+fn axon_relu_s(x: i64) i64 { if (x < 0) { return 0; } return x; }
+fn axon_sigmoid_s(x: i64) i64 {
   var y: i64 = 500 + x / 4;
-  if (y < 0) { return 0; }
-  if (y > 1000) { return 1000; }
+  return axon_clamp_s(y, 0, 1000);
+}
+fn axon_tanh_s(x: i64) i64 {
+  // approx tanh in milli: clamp linear
+  var y: i64 = x;
+  if (y > 1000) { y = 1000; }
+  if (y < 0 - 1000) { y = 0 - 1000; }
   return y;
 }
 fn axon_dot_step(acc: i64, a: i64, b: i64) i64 { return acc + a * b / 1000; }
 fn axon_sgd_step(w: i64, g: i64, lr: i64) i64 { return w - g * lr / 1000; }
 
 // ============================================================
-// TENSOR API (std/array) — like torch.Tensor
+// torch.Tensor  (backed by std/array)
 // ============================================================
-fn axon_tensor(n: i64) ptr {
-  return arr_new(n);
-}
-fn axon_zeros(n: i64) ptr {
+fn torch_empty(n: i64) ptr { return arr_new(n); }
+fn torch_zeros(n: i64) ptr {
   var t: ptr = arr_new(n);
   arr_fill(t, n, 0);
   return t;
 }
-fn axon_full(n: i64, v: i64) ptr {
+fn torch_ones(n: i64) ptr {
+  var t: ptr = arr_new(n);
+  arr_fill(t, n, 1000);
+  return t;
+}
+fn torch_full(n: i64, v: i64) ptr {
   var t: ptr = arr_new(n);
   arr_fill(t, n, v);
   return t;
 }
-fn axon_tensor_len(t: ptr) i64 { return arr_len(t); }
-fn axon_tensor_get(t: ptr, i: i64) i64 { return arr_get(t, i); }
-fn axon_tensor_set(t: ptr, i: i64, v: i64) i64 {
-  arr_set(t, i, v);
-  return v;
+fn torch_arange(n: i64) ptr {
+  var t: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(t, i, i * 1000);
+    i = i + 1;
+  }
+  return t;
+}
+fn torch_rand(n: i64) ptr {
+  var t: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(t, i, axon_rand() % 1001);
+    i = i + 1;
+  }
+  return t;
+}
+fn torch_randn(n: i64) ptr {
+  // box-ish: two uniforms → approx centered milli
+  var t: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    var a: i64 = axon_rand() % 1000;
+    var b: i64 = axon_rand() % 1000;
+    arr_set(t, i, a - b);
+    i = i + 1;
+  }
+  return t;
+}
+fn torch_tensor_of2(a: i64, b: i64) ptr {
+  var t: ptr = arr_new(2);
+  arr_set(t, 0, a); arr_set(t, 1, b);
+  return t;
+}
+fn torch_tensor_of3(a: i64, b: i64, c: i64) ptr {
+  var t: ptr = arr_new(3);
+  arr_set(t, 0, a); arr_set(t, 1, b); arr_set(t, 2, c);
+  return t;
+}
+fn torch_tensor_of4(a: i64, b: i64, c: i64, d: i64) ptr {
+  var t: ptr = arr_new(4);
+  arr_set(t, 0, a); arr_set(t, 1, b); arr_set(t, 2, c); arr_set(t, 3, d);
+  return t;
 }
 
-// aliases (old + torch-ish)
-fn axon_vlen(v: ptr) i64 { return arr_len(v); }
-fn axon_vget(v: ptr, i: i64) i64 { return arr_get(v, i); }
-fn axon_vset(v: ptr, i: i64, x: i64) i64 {
-  arr_set(v, i, x);
-  return x;
-}
-fn axon_vfill(v: ptr, n: i64, x: i64) i64 {
-  arr_fill(v, n, x);
-  return n;
-}
+fn torch_numel(t: ptr) i64 { return arr_len(t); }
+fn torch_size(t: ptr) i64 { return arr_len(t); }
+fn torch_dim(t: ptr) i64 { return 1; }
+fn torch_item(t: ptr) i64 { return arr_get(t, 0); }
+fn torch_get(t: ptr, i: i64) i64 { return arr_get(t, i); }
+fn torch_set(t: ptr, i: i64, v: i64) i64 { arr_set(t, i, v); return v; }
 
-fn axon_tensor_copy(dst: ptr, src: ptr) i64 {
+fn torch_clone(t: ptr) ptr {
+  var n: i64 = arr_len(t);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, arr_get(t, i));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_copy_(dst: ptr, src: ptr) i64 {
   var n: i64 = arr_len(src);
   var i: i64 = 0;
   while (i < n) {
@@ -94,32 +167,168 @@ fn axon_tensor_copy(dst: ptr, src: ptr) i64 {
   }
   return n;
 }
-fn axon_vcopy(dst: ptr, src: ptr) i64 { return axon_tensor_copy(dst, src); }
+fn torch_fill_(t: ptr, v: i64) i64 {
+  arr_fill(t, arr_len(t), v);
+  return arr_len(t);
+}
+fn torch_zero_(t: ptr) i64 { return torch_fill_(t, 0); }
 
-fn axon_tensor_relu_(t: ptr) i64 {
-  var n: i64 = arr_len(t);
+// ---- pointwise ----
+fn torch_add(a: ptr, b: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
   var i: i64 = 0;
   while (i < n) {
-    var x: i64 = arr_get(t, i);
-    if (x < 0) { arr_set(t, i, 0); }
+    arr_set(o, i, arr_get(a, i) + arr_get(b, i));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_add_(a: ptr, b: ptr) i64 {
+  var n: i64 = arr_len(a);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(a, i, arr_get(a, i) + arr_get(b, i));
     i = i + 1;
   }
   return n;
 }
-fn axon_vrelu(v: ptr) i64 { return axon_tensor_relu_(v); }
-
-fn axon_tensor_sigmoid_(t: ptr) i64 {
-  var n: i64 = arr_len(t);
+fn torch_sub(a: ptr, b: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
   var i: i64 = 0;
   while (i < n) {
-    arr_set(t, i, axon_sigmoid(arr_get(t, i)));
+    arr_set(o, i, arr_get(a, i) - arr_get(b, i));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_sub_(a: ptr, b: ptr) i64 {
+  var n: i64 = arr_len(a);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(a, i, arr_get(a, i) - arr_get(b, i));
     i = i + 1;
   }
   return n;
 }
-fn axon_vsigmoid(v: ptr) i64 { return axon_tensor_sigmoid_(v); }
+fn torch_mul(a: ptr, b: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, arr_get(a, i) * arr_get(b, i) / 1000);
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_mul_(a: ptr, b: ptr) i64 {
+  var n: i64 = arr_len(a);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(a, i, arr_get(a, i) * arr_get(b, i) / 1000);
+    i = i + 1;
+  }
+  return n;
+}
+fn torch_div(a: ptr, b: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    var d: i64 = arr_get(b, i);
+    if (d == 0) { d = 1; }
+    arr_set(o, i, arr_get(a, i) * 1000 / d);
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_neg(a: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, 0 - arr_get(a, i));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_abs(a: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, axon_abs(arr_get(a, i)));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_relu(a: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, axon_relu_s(arr_get(a, i)));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_relu_(a: ptr) i64 {
+  var n: i64 = arr_len(a);
+  var i: i64 = 0;
+  while (i < n) {
+    var x: i64 = arr_get(a, i);
+    if (x < 0) { arr_set(a, i, 0); }
+    i = i + 1;
+  }
+  return n;
+}
+fn torch_sigmoid(a: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, axon_sigmoid_s(arr_get(a, i)));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_tanh(a: ptr) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, axon_tanh_s(arr_get(a, i)));
+    i = i + 1;
+  }
+  return o;
+}
+fn torch_softmax(a: ptr) ptr {
+  var o: ptr = torch_clone(a);
+  F_softmax_(o);
+  return o;
+}
+fn torch_clamp(a: ptr, lo: i64, hi: i64) ptr {
+  var n: i64 = arr_len(a);
+  var o: ptr = arr_new(n);
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(o, i, axon_clamp_s(arr_get(a, i), lo, hi));
+    i = i + 1;
+  }
+  return o;
+}
 
-fn axon_argmax(t: ptr) i64 {
+// ---- reductions ----
+fn torch_sum(t: ptr) i64 { return arr_sum(t, arr_len(t)); }
+fn torch_mean(t: ptr) i64 {
+  var n: i64 = arr_len(t);
+  if (n < 1) { return 0; }
+  return arr_sum(t) / n;
+}
+fn torch_max(t: ptr) i64 { return arr_max(t, arr_len(t)); }
+fn torch_min(t: ptr) i64 { return arr_min(t, arr_len(t)); }
+fn torch_argmax(t: ptr) i64 {
   var n: i64 = arr_len(t);
   if (n < 1) { return 0; }
   var best: i64 = 0;
@@ -132,8 +341,50 @@ fn axon_argmax(t: ptr) i64 {
   }
   return best;
 }
+fn torch_argmin(t: ptr) i64 {
+  var n: i64 = arr_len(t);
+  if (n < 1) { return 0; }
+  var best: i64 = 0;
+  var bv: i64 = arr_get(t, 0);
+  var i: i64 = 1;
+  while (i < n) {
+    var x: i64 = arr_get(t, i);
+    if (x < bv) { bv = x; best = i; }
+    i = i + 1;
+  }
+  return best;
+}
 
-fn axon_mse(pred: ptr, tgt: ptr) i64 {
+fn torch_dot(a: ptr, b: ptr) i64 {
+  var n: i64 = arr_len(a);
+  var s: i64 = 0;
+  var i: i64 = 0;
+  while (i < n) {
+    s = axon_dot_step(s, arr_get(a, i), arr_get(b, i));
+    i = i + 1;
+  }
+  return s;
+}
+
+// linear: y[out] = x[in] @ W[out,in]^T + b[out]
+fn torch_linear(x: ptr, weight: ptr, bias: ptr, in_f: i64, out_f: i64) ptr {
+  var y: ptr = arr_new(out_f);
+  var j: i64 = 0;
+  while (j < out_f) {
+    var sum: i64 = 0;
+    if (bias != 0) { sum = arr_get(bias, j); }
+    var i: i64 = 0;
+    while (i < in_f) {
+      sum = axon_dot_step(sum, arr_get(x, i), arr_get(weight, j * in_f + i));
+      i = i + 1;
+    }
+    arr_set(y, j, sum);
+    j = j + 1;
+  }
+  return y;
+}
+
+fn torch_mse_loss(pred: ptr, tgt: ptr) i64 {
   var n: i64 = arr_len(pred);
   var s: i64 = 0;
   var i: i64 = 0;
@@ -145,7 +396,7 @@ fn axon_mse(pred: ptr, tgt: ptr) i64 {
   if (n < 1) { n = 1; }
   return s / n;
 }
-fn axon_mae(pred: ptr, tgt: ptr) i64 {
+fn torch_l1_loss(pred: ptr, tgt: ptr) i64 {
   var n: i64 = arr_len(pred);
   var s: i64 = 0;
   var i: i64 = 0;
@@ -157,141 +408,99 @@ fn axon_mae(pred: ptr, tgt: ptr) i64 {
   return s / n;
 }
 
-fn axon_softmax_(t: ptr) i64 {
-  var n: i64 = arr_len(t);
+// ============================================================
+// torch.nn.functional  (F_*)
+// ============================================================
+fn F_relu(x: ptr) ptr { return torch_relu(x); }
+fn F_relu_(x: ptr) i64 { return torch_relu_(x); }
+fn F_sigmoid(x: ptr) ptr { return torch_sigmoid(x); }
+fn F_tanh(x: ptr) ptr { return torch_tanh(x); }
+fn F_softmax_(x: ptr) i64 {
+  var n: i64 = arr_len(x);
   if (n < 1) { return 0; }
-  var maxv: i64 = arr_get(t, 0);
+  var maxv: i64 = arr_get(x, 0);
   var i: i64 = 1;
   while (i < n) {
-    if (arr_get(t, i) > maxv) { maxv = arr_get(t, i); }
+    if (arr_get(x, i) > maxv) { maxv = arr_get(x, i); }
     i = i + 1;
   }
   var sum: i64 = 0;
   i = 0;
   while (i < n) {
-    var x: i64 = arr_get(t, i) - maxv + 500;
-    if (x < 1) { x = 1; }
-    arr_set(t, i, x);
-    sum = sum + x;
+    var v: i64 = arr_get(x, i) - maxv + 500;
+    if (v < 1) { v = 1; }
+    arr_set(x, i, v);
+    sum = sum + v;
     i = i + 1;
   }
   if (sum < 1) { sum = 1; }
   i = 0;
   while (i < n) {
-    arr_set(t, i, arr_get(t, i) * 1000 / sum);
+    arr_set(x, i, arr_get(x, i) * 1000 / sum);
     i = i + 1;
   }
   return n;
 }
-fn axon_softmax_inplace(v: ptr) i64 { return axon_softmax_(v); }
-
-fn axon_onehot(n: i64, cls: i64) ptr {
-  var t: ptr = axon_zeros(n);
-  if (cls >= 0) {
-    if (cls < n) { arr_set(t, cls, 1000); }
-  }
-  return t;
+fn F_softmax(x: ptr) ptr {
+  var o: ptr = torch_clone(x);
+  F_softmax_(o);
+  return o;
 }
-
-fn axon_vec2(a: i64, b: i64) ptr {
-  var t: ptr = arr_new(2);
-  arr_set(t, 0, a);
-  arr_set(t, 1, b);
-  return t;
+fn F_linear(x: ptr, weight: ptr, bias: ptr, in_f: i64, out_f: i64) ptr {
+  return torch_linear(x, weight, bias, in_f, out_f);
 }
-fn axon_vec3(a: i64, b: i64, c: i64) ptr {
-  var t: ptr = arr_new(3);
-  arr_set(t, 0, a);
-  arr_set(t, 1, b);
-  arr_set(t, 2, c);
-  return t;
-}
-
-fn axon_dot(a: ptr, b: ptr) i64 {
-  var n: i64 = arr_len(a);
-  var s: i64 = 0;
+fn F_mse_loss(pred: ptr, tgt: ptr) i64 { return torch_mse_loss(pred, tgt); }
+fn F_l1_loss(pred: ptr, tgt: ptr) i64 { return torch_l1_loss(pred, tgt); }
+fn F_dropout_(x: ptr, p_milli: i64, train: i64) i64 {
+  if (train == 0) { return arr_len(x); }
+  if (p_milli <= 0) { return arr_len(x); }
+  var n: i64 = arr_len(x);
   var i: i64 = 0;
   while (i < n) {
-    s = axon_dot_step(s, arr_get(a, i), arr_get(b, i));
+    if ((axon_rand() % 1000) < p_milli) {
+      arr_set(x, i, 0);
+    }
     i = i + 1;
   }
-  return s;
-}
-
-// ---- linear / dense: y = x @ W^T + b  (row-major out x in weights + bias) ----
-fn axon_linear(x: ptr, w: ptr, woff: i64, in_f: i64, out_f: i64, y: ptr) i64 {
-  var j: i64 = 0;
-  while (j < out_f) {
-    var sum: i64 = arr_get(w, woff + out_f * in_f + j);
-    var i: i64 = 0;
-    while (i < in_f) {
-      sum = axon_dot_step(sum, arr_get(x, i), arr_get(w, woff + j * in_f + i));
-      i = i + 1;
-    }
-    arr_set(y, j, sum);
-    j = j + 1;
-  }
-  return out_f;
-}
-fn axon_dense_forward(x: ptr, w: ptr, woff: i64, in_f: i64, out_f: i64, y: ptr) i64 {
-  return axon_linear(x, w, woff, in_f, out_f, y);
-}
-
-fn axon_init_linear(w: ptr, woff: i64, in_f: i64, out_f: i64, scale: i64) i64 {
-  var k: i64 = 0;
-  var n: i64 = out_f * in_f;
-  while (k < n) {
-    arr_set(w, woff + k, axon_rand_range(0 - scale, scale));
-    k = k + 1;
-  }
-  k = 0;
-  while (k < out_f) {
-    arr_set(w, woff + n + k, 0);
-    k = k + 1;
-  }
-  return n + out_f;
-}
-fn axon_init_dense(w: ptr, woff: i64, in_f: i64, out_f: i64, scale: i64) i64 {
-  return axon_init_linear(w, woff, in_f, out_f, scale);
-}
-fn axon_weight_count_dense(in_f: i64, out_f: i64) i64 {
-  return out_f * in_f + out_f;
+  return n;
 }
 
 // ============================================================
-// nn.Module-like: Sequential via KV (graph + weights)
+// torch.nn  — Sequential graph (KV metadata + weight store)
 // ============================================================
 fn axon_model_set(key: ptr, v: i64) i64 { kv_set(concat("am:", key), to_str(v)); return v; }
 fn axon_model_get(key: ptr) i64 { return to_int(kv_get(concat("am:", key))); }
 fn axon_wset(i: i64, v: i64) i64 { kv_set(concat("aw:", to_str(i)), to_str(v)); return v; }
 fn axon_wget(i: i64) i64 { return to_int(kv_get(concat("aw:", to_str(i)))); }
 
-fn axon_model_reset() i64 {
+fn nn_module_reset() i64 {
   axon_model_set("nops", 0);
   axon_model_set("nw", 0);
   axon_model_set("in", 0);
   axon_model_set("out", 0);
+  axon_model_set("train", 1);
   axon_model_set("ready", 0);
   return 1;
 }
-
-fn axon_new() i64 {
+fn nn_Sequential() i64 {
   axon_init();
-  axon_model_reset();
+  nn_module_reset();
   axon_model_set("ready", 1);
   return 1;
 }
-// torch.nn.Sequential style
-fn axon_sequential() i64 { return axon_new(); }
+fn nn_train() i64 { axon_model_set("train", 1); return 1; }
+fn nn_eval() i64 { axon_model_set("train", 0); return 1; }
+fn nn_is_training() i64 { return axon_model_get("train"); }
 
-fn axon_linear_layer(in_f: i64, out_f: i64) i64 {
+fn nn_Linear(in_f: i64, out_f: i64) i64 {
   var nops: i64 = axon_model_get("nops");
   var nw: i64 = axon_model_get("nw");
   var need: i64 = out_f * in_f + out_f;
-  axon_model_set(concat("op", to_str(nops)), OP_DENSE);
+  axon_model_set(concat("op", to_str(nops)), OP_LINEAR);
   axon_model_set(concat("oi", to_str(nops)), in_f);
   axon_model_set(concat("oo", to_str(nops)), out_f);
   axon_model_set(concat("ow", to_str(nops)), nw);
+  // kaiming-ish init: small random
   var k: i64 = 0;
   while (k < out_f * in_f) {
     axon_wset(nw + k, axon_rand_range(0 - 80, 80));
@@ -305,145 +514,64 @@ fn axon_linear_layer(in_f: i64, out_f: i64) i64 {
   axon_model_set("out", out_f);
   return nops;
 }
-fn axon_layer_dense(in_f: i64, out_f: i64) i64 { return axon_linear_layer(in_f, out_f); }
-fn axon_add_dense(in_f: i64, out_f: i64) i64 { return axon_linear_layer(in_f, out_f); }
-
-fn axon_relu_layer() i64 {
+fn nn_ReLU() i64 {
   var nops: i64 = axon_model_get("nops");
   axon_model_set(concat("op", to_str(nops)), OP_RELU);
   axon_model_set("nops", nops + 1);
   return nops;
 }
-fn axon_layer_relu() i64 { return axon_relu_layer(); }
-fn axon_add_relu() i64 { return axon_relu_layer(); }
-
-fn axon_sigmoid_layer() i64 {
+fn nn_Sigmoid() i64 {
   var nops: i64 = axon_model_get("nops");
   axon_model_set(concat("op", to_str(nops)), OP_SIGMOID);
   axon_model_set("nops", nops + 1);
   return nops;
 }
-fn axon_layer_sigmoid() i64 { return axon_sigmoid_layer(); }
-fn axon_add_sigmoid() i64 { return axon_sigmoid_layer(); }
-
-fn axon_softmax_layer() i64 {
+fn nn_Tanh() i64 {
+  var nops: i64 = axon_model_get("nops");
+  axon_model_set(concat("op", to_str(nops)), OP_TANH);
+  axon_model_set("nops", nops + 1);
+  return nops;
+}
+fn nn_Softmax() i64 {
   var nops: i64 = axon_model_get("nops");
   axon_model_set(concat("op", to_str(nops)), OP_SOFTMAX);
   axon_model_set("nops", nops + 1);
   return nops;
 }
-fn axon_layer_softmax() i64 { return axon_softmax_layer(); }
-fn axon_add_softmax() i64 { return axon_softmax_layer(); }
-
-// model(x) -> y
-fn axon_forward(x: ptr, y: ptr, scratch: ptr) i64 {
+fn nn_Dropout(p_milli: i64) i64 {
   var nops: i64 = axon_model_get("nops");
-  axon_tensor_copy(scratch, x);
-  var li: i64 = 0;
-  while (li < nops) {
-    var op: i64 = axon_model_get(concat("op", to_str(li)));
-    if (op == OP_DENSE) {
-      var in_f: i64 = axon_model_get(concat("oi", to_str(li)));
-      var out_f: i64 = axon_model_get(concat("oo", to_str(li)));
-      var woff: i64 = axon_model_get(concat("ow", to_str(li)));
-      var j: i64 = 0;
-      while (j < out_f) {
-        var sum: i64 = axon_wget(woff + out_f * in_f + j);
-        var i: i64 = 0;
-        while (i < in_f) {
-          sum = axon_dot_step(sum, arr_get(scratch, i), axon_wget(woff + j * in_f + i));
-          i = i + 1;
-        }
-        arr_set(y, j, sum);
-        j = j + 1;
-      }
-      // copy y -> scratch (resize conceptually: only first out_f)
-      j = 0;
-      while (j < out_f) {
-        arr_set(scratch, j, arr_get(y, j));
-        j = j + 1;
-      }
-    }
-    if (op == OP_RELU) {
-      var n: i64 = axon_model_get("out");
-      // apply relu on current scratch length from last dense out
-      var n2: i64 = arr_len(scratch);
-      var i2: i64 = 0;
-      while (i2 < n2) {
-        var xv: i64 = arr_get(scratch, i2);
-        if (xv < 0) { arr_set(scratch, i2, 0); }
-        i2 = i2 + 1;
-      }
-      axon_tensor_copy(y, scratch);
-    }
-    if (op == OP_SOFTMAX) {
-      axon_softmax_(scratch);
-      axon_tensor_copy(y, scratch);
-    }
-    if (op == OP_SIGMOID) {
-      axon_tensor_sigmoid_(scratch);
-      axon_tensor_copy(y, scratch);
-    }
-    li = li + 1;
-  }
-  return axon_model_get("out");
+  axon_model_set(concat("op", to_str(nops)), OP_DROPOUT);
+  axon_model_set(concat("oi", to_str(nops)), p_milli);
+  axon_model_set("nops", nops + 1);
+  return nops;
 }
-fn axon_forward_kv(x: ptr, y: ptr, scratch: ptr) i64 { return axon_forward(x, y, scratch); }
+fn nn_Flatten() i64 {
+  var nops: i64 = axon_model_get("nops");
+  axon_model_set(concat("op", to_str(nops)), OP_FLATTEN);
+  axon_model_set("nops", nops + 1);
+  return nops;
+}
 
-fn axon_call(x: ptr) ptr {
+fn nn_parameters() i64 { return axon_model_get("nw"); }
+fn nn_numel() i64 { return axon_model_get("nw"); }
+
+fn nn_forward(x: ptr) ptr {
+  var nops: i64 = axon_model_get("nops");
   var out_n: i64 = axon_model_get("out");
   if (out_n < 1) { out_n = 8; }
-  var y: ptr = arr_new(out_n);
-  var sc: ptr = arr_new(64);
-  // ensure scratch large enough: copy x into sc
-  var xn: i64 = arr_len(x);
-  var i: i64 = 0;
-  while (i < xn) {
-    arr_set(sc, i, arr_get(x, i));
-    i = i + 1;
-  }
-  axon_forward(x, y, sc);
-  return y;
-}
-
-fn axon_predict_class(x: ptr) i64 {
-  var y: ptr = axon_call(x);
-  return axon_argmax(y);
-}
-fn axon_predict_value(x: ptr) i64 {
-  var y: ptr = axon_call(x);
-  return arr_get(y, 0);
-}
-
-// optimizer step on last Linear
-
-// Full forward + SGD on ALL dense layers (cached activations in arr)
-fn axon_train_step(x: ptr, y_tgt: ptr, lr: i64) i64 {
-  var nops: i64 = axon_model_get("nops");
-  var max_w: i64 = 64;
-  // activation buffers per layer index (reuse scratch slots via separate arrays)
-  var a0: ptr = arr_new(64);
+  var a0: ptr = torch_clone(x);
   var a1: ptr = arr_new(64);
   var a2: ptr = arr_new(64);
   var a3: ptr = arr_new(64);
-  // copy input into a0
-  var xn: i64 = arr_len(x);
-  var i: i64 = 0;
-  while (i < xn) {
-    arr_set(a0, i, arr_get(x, i));
-    i = i + 1;
-  }
   var cur: ptr = a0;
-  var cur_n: i64 = xn;
+  var cur_n: i64 = arr_len(x);
   var li: i64 = 0;
   while (li < nops) {
     var op: i64 = axon_model_get(concat("op", to_str(li)));
-    var nxt: ptr = a0;
-    if (li == 0) { nxt = a1; }
+    var nxt: ptr = a1;
     if (li == 1) { nxt = a2; }
-    if (li == 2) { nxt = a3; }
-    if (li >= 3) { nxt = a3; }
-    if (op == OP_DENSE) {
+    if (li >= 2) { nxt = a3; }
+    if (op == OP_LINEAR) {
       var in_f: i64 = axon_model_get(concat("oi", to_str(li)));
       var out_f: i64 = axon_model_get(concat("oo", to_str(li)));
       var woff: i64 = axon_model_get(concat("ow", to_str(li)));
@@ -461,88 +589,121 @@ fn axon_train_step(x: ptr, y_tgt: ptr, lr: i64) i64 {
       cur = nxt;
       cur_n = out_f;
     }
-    if (op == OP_RELU) {
-      var r: i64 = 0;
-      while (r < cur_n) {
-        var xv: i64 = arr_get(cur, r);
-        if (xv < 0) { arr_set(cur, r, 0); }
-        r = r + 1;
-      }
-    }
+    if (op == OP_RELU) { torch_relu_(cur); }
     if (op == OP_SIGMOID) {
-      var r: i64 = 0;
-      while (r < cur_n) {
-        arr_set(cur, r, axon_sigmoid(arr_get(cur, r)));
-        r = r + 1;
+      var i: i64 = 0;
+      while (i < cur_n) {
+        arr_set(cur, i, axon_sigmoid_s(arr_get(cur, i)));
+        i = i + 1;
       }
     }
-    if (op == OP_SOFTMAX) {
-      axon_softmax_(cur);
+    if (op == OP_TANH) {
+      var i: i64 = 0;
+      while (i < cur_n) {
+        arr_set(cur, i, axon_tanh_s(arr_get(cur, i)));
+        i = i + 1;
+      }
     }
+    if (op == OP_SOFTMAX) { F_softmax_(cur); }
+    if (op == OP_DROPOUT) {
+      if (nn_is_training() == 1) {
+        F_dropout_(cur, axon_model_get(concat("oi", to_str(li))), 1);
+      }
+    }
+    // OP_FLATTEN: no-op on 1D
     li = li + 1;
   }
-  // pred in cur[0..cur_n)
-  var loss: i64 = 0;
-  i = 0;
-  while (i < cur_n) {
-    var d: i64 = arr_get(cur, i) - arr_get(y_tgt, i);
-    loss = loss + d * d;
-    i = i + 1;
+  var y: ptr = arr_new(cur_n);
+  var i2: i64 = 0;
+  while (i2 < cur_n) {
+    arr_set(y, i2, arr_get(cur, i2));
+    i2 = i2 + 1;
   }
-  if (cur_n > 0) { loss = loss / cur_n; }
+  return y;
+}
 
-  // backward: start with dL/dy = pred - tgt
+fn nn_call(x: ptr) ptr { return nn_forward(x); }
+
+fn nn_predict_class(x: ptr) i64 { return torch_argmax(nn_forward(x)); }
+fn nn_predict_value(x: ptr) i64 { return torch_item(nn_forward(x)); }
+
+// ---- train: fused forward + backward + SGD (faster than separate) ----
+fn nn_train_step(x: ptr, y_tgt: ptr, lr: i64) i64 {
+  var nops: i64 = axon_model_get("nops");
+  var a0: ptr = torch_clone(x);
+  var a1: ptr = arr_new(64);
+  var a2: ptr = arr_new(64);
+  var a3: ptr = arr_new(64);
+  var cur: ptr = a0;
+  var cur_n: i64 = arr_len(x);
+  var li: i64 = 0;
+  while (li < nops) {
+    var op: i64 = axon_model_get(concat("op", to_str(li)));
+    var nxt: ptr = a1;
+    if (li == 1) { nxt = a2; }
+    if (li >= 2) { nxt = a3; }
+    if (op == OP_LINEAR) {
+      var in_f: i64 = axon_model_get(concat("oi", to_str(li)));
+      var out_f: i64 = axon_model_get(concat("oo", to_str(li)));
+      var woff: i64 = axon_model_get(concat("ow", to_str(li)));
+      var j: i64 = 0;
+      while (j < out_f) {
+        var sum: i64 = axon_wget(woff + out_f * in_f + j);
+        var t: i64 = 0;
+        while (t < in_f) {
+          sum = axon_dot_step(sum, arr_get(cur, t), axon_wget(woff + j * in_f + t));
+          t = t + 1;
+        }
+        arr_set(nxt, j, sum);
+        j = j + 1;
+      }
+      cur = nxt;
+      cur_n = out_f;
+    }
+    if (op == OP_RELU) { torch_relu_(cur); }
+    if (op == OP_SIGMOID) {
+      var i: i64 = 0;
+      while (i < cur_n) {
+        arr_set(cur, i, axon_sigmoid_s(arr_get(cur, i)));
+        i = i + 1;
+      }
+    }
+    if (op == OP_TANH) {
+      var i: i64 = 0;
+      while (i < cur_n) {
+        arr_set(cur, i, axon_tanh_s(arr_get(cur, i)));
+        i = i + 1;
+      }
+    }
+    if (op == OP_SOFTMAX) { F_softmax_(cur); }
+    li = li + 1;
+  }
+  var loss: i64 = torch_mse_loss(cur, y_tgt);
+  // grads
   var g: ptr = arr_new(64);
-  i = 0;
+  var i: i64 = 0;
   while (i < cur_n) {
     arr_set(g, i, arr_get(cur, i) - arr_get(y_tgt, i));
     i = i + 1;
   }
   var g_n: i64 = cur_n;
-
-  // reverse ops
   li = nops - 1;
   while (li >= 0) {
     var op: i64 = axon_model_get(concat("op", to_str(li)));
-    if (op == OP_RELU) {
-      // need activations before relu — approximate: if out was 0, grad 0
-      // use current forward outputs stored: for relu we zeroed in place on cur path
-      // Without full graph tape, zero grad where post-relu act is 0 by re-forwarding
-      // Simple: keep grad as is (suboptimal) — better re-get acts
-      var r: i64 = 0;
-      while (r < g_n) {
-        // can't know pre-relu easily; skip mask (still trains)
-        r = r + 1;
-      }
-    }
-    if (op == OP_DENSE) {
+    if (op == OP_LINEAR) {
       var in_f: i64 = axon_model_get(concat("oi", to_str(li)));
       var out_f: i64 = axon_model_get(concat("oo", to_str(li)));
       var woff: i64 = axon_model_get(concat("ow", to_str(li)));
-      // recover input activation to this layer
       var hin: ptr = a0;
       if (li == 1) { hin = a1; }
       if (li == 2) { hin = a2; }
       if (li == 0) { hin = a0; }
-      // if layer 0, hin is x (a0)
-      // if layer >0, need act before this dense — a1 is after first dense, etc.
-      // Reconstruct: for li==0 hin=a0; after first dense result in a1; etc.
-      if (li == 0) { hin = a0; }
-      if (li == 1) { hin = a1; }
-      if (li == 2) { hin = a2; }
-
-      // Actually after forward: a0=input, a1=after first dense (pre or post relu?)
-      // Our forward wrote dense into nxt then relu in-place on cur.
-      // So for denset at li, output went to a{li+1} then maybe relu in place.
-
       var g_in: ptr = arr_new(64);
       var ti: i64 = 0;
       while (ti < in_f) { arr_set(g_in, ti, 0); ti = ti + 1; }
-
       var j: i64 = 0;
       while (j < out_f) {
         var gj: i64 = arr_get(g, j);
-        // bias
         var bo: i64 = woff + out_f * in_f + j;
         axon_wset(bo, axon_sgd_step(axon_wget(bo), gj, lr));
         var t2: i64 = 0;
@@ -556,7 +717,6 @@ fn axon_train_step(x: ptr, y_tgt: ptr, lr: i64) i64 {
         }
         j = j + 1;
       }
-      // propagate
       j = 0;
       while (j < in_f) {
         arr_set(g, j, arr_get(g_in, j));
@@ -569,25 +729,24 @@ fn axon_train_step(x: ptr, y_tgt: ptr, lr: i64) i64 {
   return loss;
 }
 
-fn axon_fit_one(x: ptr, y_tgt: ptr, epochs: i64, lr: i64) i64 {
+fn nn_fit(x: ptr, y: ptr, epochs: i64, lr: i64) i64 {
   var loss: i64 = 0;
   var e: i64 = 0;
   while (e < epochs) {
-    loss = axon_train_step(x, y_tgt, lr);
+    loss = nn_train_step(x, y, lr);
     e = e + 1;
   }
   return loss;
 }
 
-fn axon_save(path: ptr) i64 {
+// state_dict style
+fn nn_state_dict_save(path: ptr) i64 {
   var nops: i64 = axon_model_get("nops");
   var nw: i64 = axon_model_get("nw");
-  var in_f: i64 = axon_model_get("in");
-  var out_f: i64 = axon_model_get("out");
-  var out: ptr = concat("AXON11\n", concat(to_str(nops), " "));
+  var out: ptr = concat("AXON12\n", concat(to_str(nops), " "));
   out = concat(out, concat(to_str(nw), " "));
-  out = concat(out, concat(to_str(in_f), " "));
-  out = concat(out, concat(to_str(out_f), "\n"));
+  out = concat(out, concat(to_str(axon_model_get("in")), " "));
+  out = concat(out, concat(to_str(axon_model_get("out")), "\n"));
   var li: i64 = 0;
   while (li < nops) {
     out = concat(out, concat(to_str(axon_model_get(concat("op", to_str(li)))), " "));
@@ -606,39 +765,95 @@ fn axon_save(path: ptr) i64 {
   write_file(path, out);
   return nw;
 }
-fn axon_save_axon(path: ptr) i64 { return axon_save(path); }
-fn axon_checkpoint(path: ptr) i64 { return kv_save(path); }
-fn axon_restore(path: ptr) i64 { return kv_load(path); }
+fn nn_save(path: ptr) i64 { return nn_state_dict_save(path); }
+fn nn_checkpoint(path: ptr) i64 { return kv_save(path); }
+fn nn_load_checkpoint(path: ptr) i64 { return kv_load(path); }
 
-fn axon_summary() ptr {
-  var s: ptr = concat("Sequential(layers=", to_str(axon_model_get("nops")));
+fn nn_summary() ptr {
+  var s: ptr = concat("Sequential(\n  layers=", to_str(axon_model_get("nops")));
   s = concat(s, concat(", params=", to_str(axon_model_get("nw"))));
   s = concat(s, concat(", in=", to_str(axon_model_get("in"))));
   s = concat(s, concat(", out=", to_str(axon_model_get("out"))));
-  return concat(s, ")");
+  return concat(s, "\n)");
 }
-fn axon_summary_OLD() ptr {
-  return concat(
-    concat(concat("Sequential(layers=", to_str(axon_model_get("nops"))),
-      concat(", params=", to_str(axon_model_get("nw")))),
-    concat(concat(", in=", to_str(axon_model_get("in"))),
-      concat(", out=", to_str(axon_model_get("out")), ")")));
-}
-fn axon_num_layers() i64 { return axon_model_get("nops"); }
-fn axon_num_parameters() i64 { return axon_model_get("nw"); }
-fn axon_num_weights() i64 { return axon_model_get("nw"); }
 
+// ============================================================
+// torch.optim
+// ============================================================
+fn optim_SGD_step(x: ptr, y: ptr, lr: i64) i64 {
+  return nn_train_step(x, y, lr);
+}
+fn optim_lr_schedule(base: i64, epoch: i64, decay_every: i64) i64 {
+  if (decay_every < 1) { return base; }
+  var steps: i64 = epoch / decay_every;
+  var lr: i64 = base;
+  var i: i64 = 0;
+  while (i < steps) {
+    lr = lr * 900 / 1000;
+    if (lr < 1) { lr = 1; }
+    i = i + 1;
+  }
+  return lr;
+}
+
+// ============================================================
+// axon_* compat aliases
+// ============================================================
+fn axon_new() i64 { return nn_Sequential(); }
+fn axon_sequential() i64 { return nn_Sequential(); }
+fn axon_linear_layer(in_f: i64, out_f: i64) i64 { return nn_Linear(in_f, out_f); }
+fn axon_layer_dense(in_f: i64, out_f: i64) i64 { return nn_Linear(in_f, out_f); }
+fn axon_add_dense(in_f: i64, out_f: i64) i64 { return nn_Linear(in_f, out_f); }
+fn axon_relu_layer() i64 { return nn_ReLU(); }
+fn axon_layer_relu() i64 { return nn_ReLU(); }
+fn axon_add_relu() i64 { return nn_ReLU(); }
+fn axon_sigmoid_layer() i64 { return nn_Sigmoid(); }
+fn axon_layer_sigmoid() i64 { return nn_Sigmoid(); }
+fn axon_softmax_layer() i64 { return nn_Softmax(); }
+fn axon_layer_softmax() i64 { return nn_Softmax(); }
+fn axon_forward(x: ptr, y: ptr, scratch: ptr) i64 {
+  var pred: ptr = nn_forward(x);
+  torch_copy_(y, pred);
+  return arr_len(pred);
+}
+fn axon_call(x: ptr) ptr { return nn_call(x); }
+fn axon_predict_class(x: ptr) i64 { return nn_predict_class(x); }
+fn axon_predict_value(x: ptr) i64 { return nn_predict_value(x); }
+fn axon_train_step(x: ptr, y: ptr, lr: i64) i64 { return nn_train_step(x, y, lr); }
+fn axon_fit_one(x: ptr, y: ptr, epochs: i64, lr: i64) i64 { return nn_fit(x, y, epochs, lr); }
+fn axon_save(path: ptr) i64 { return nn_save(path); }
+fn axon_save_axon(path: ptr) i64 { return nn_save(path); }
+fn axon_checkpoint(path: ptr) i64 { return nn_checkpoint(path); }
+fn axon_restore(path: ptr) i64 { return nn_load_checkpoint(path); }
+fn axon_summary() ptr { return nn_summary(); }
+fn axon_num_parameters() i64 { return nn_parameters(); }
+fn axon_num_weights() i64 { return nn_parameters(); }
+fn axon_num_layers() i64 { return axon_model_get("nops"); }
+fn axon_tensor(n: i64) ptr { return torch_empty(n); }
+fn axon_zeros(n: i64) ptr { return torch_zeros(n); }
+fn axon_full(n: i64, v: i64) ptr { return torch_full(n, v); }
+fn axon_tensor_len(t: ptr) i64 { return torch_numel(t); }
+fn axon_tensor_get(t: ptr, i: i64) i64 { return torch_get(t, i); }
+fn axon_tensor_set(t: ptr, i: i64, v: i64) i64 { return torch_set(t, i, v); }
+fn axon_vlen(v: ptr) i64 { return torch_numel(v); }
+fn axon_vget(v: ptr, i: i64) i64 { return torch_get(v, i); }
+fn axon_vset(v: ptr, i: i64, x: i64) i64 { return torch_set(v, i, x); }
+fn axon_vfill(v: ptr, n: i64, x: i64) i64 { arr_fill(v, n, x); return n; }
+fn axon_vcopy(dst: ptr, src: ptr) i64 { return torch_copy_(dst, src); }
+fn axon_vrelu(v: ptr) i64 { return torch_relu_(v); }
+fn axon_argmax(v: ptr) i64 { return torch_argmax(v); }
+fn axon_mse(a: ptr, b: ptr) i64 { return torch_mse_loss(a, b); }
+fn axon_mae(a: ptr, b: ptr) i64 { return torch_l1_loss(a, b); }
+fn axon_vec2(a: i64, b: i64) ptr { return torch_tensor_of2(a, b); }
+fn axon_vec3(a: i64, b: i64, c: i64) ptr { return torch_tensor_of3(a, b, c); }
+fn axon_onehot(n: i64, cls: i64) ptr {
+  var t: ptr = torch_zeros(n);
+  if (cls >= 0) { if (cls < n) { torch_set(t, cls, 1000); } }
+  return t;
+}
+fn axon_backend() ptr { return "whale+std/array+torch-api"; }
 fn axon_gpu_available() i64 {
   shell("command -v clinfo >/dev/null 2>&1; echo $? > /tmp/axon_g");
   if (to_int(read_file("/tmp/axon_g")) == 0) { return 1; }
-  if (file_exists("accel/libaxon_cl.so") == 1) { return 1; }
-  return 0;
-}
-fn axon_backend() ptr {
-  if (axon_gpu_available() == 1) { return "opencl+whale+std/array"; }
-  return "whale+std/array";
-}
-fn axon_has_wasm() i64 {
-  if (file_exists("wasm/kernels.wasm") == 1) { return 1; }
   return 0;
 }

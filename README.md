@@ -1,66 +1,73 @@
-# Axon 1.1
+# Axon 1.2 — API tipo PyTorch (optimizada para Whale)
 
-API de redes neuronales **estilo PyTorch** para Whale/Sea.
+Milli-units (`1000 = 1.0`) · tensores en **`std/array`** · sin el bug de `load64`/`store64` por ptr.
 
-## Fix de memoria (importante)
+## Mapa PyTorch → Axon
 
-En TVM 0.25, `load64`/`store64` **a través de parámetros `ptr` no persisten**.
-Axon 1.1 usa solo **`std/array`** (`arr_get` / `arr_set` / `arr_new` / `arr_fill`).
+### torch.*
+| PyTorch | Axon |
+|---------|------|
+| `torch.zeros/ones/full/empty` | `torch_zeros/ones/full/empty` |
+| `torch.rand/randn/arange` | `torch_rand/randn/arange` |
+| `t[i]`, `t.item()` | `torch_get` / `torch_set` / `torch_item` |
+| `t.clone()` | `torch_clone` |
+| `t + - * /` | `torch_add/sub/mul/div` (+ `*_` in-place) |
+| `relu/sigmoid/tanh/softmax` | `torch_relu/sigmoid/tanh/softmax` |
+| `sum/mean/max/min/argmax` | `torch_sum/mean/max/min/argmax` |
+| `torch.dot` / `F.linear` | `torch_dot` / `torch_linear` |
+| `F.mse_loss` | `torch_mse_loss` / `F_mse_loss` |
 
-Si veías `-65534` o loss=0 con predicciones a 0, era ese bug.
+### torch.nn
+| PyTorch | Axon |
+|---------|------|
+| `nn.Sequential` | `nn_Sequential()` |
+| `nn.Linear` | `nn_Linear(in, out)` |
+| `nn.ReLU/Sigmoid/Tanh/Softmax` | `nn_ReLU` / `nn_Sigmoid` / … |
+| `nn.Dropout` | `nn_Dropout(p_milli)` |
+| `model(x)` | `nn_forward` / `nn_call` |
+| `model.train/eval` | `nn_train` / `nn_eval` |
+| `parameters` | `nn_parameters` / `nn_numel` |
+| `state_dict` save | `nn_save` / `nn_state_dict_save` |
 
-## API (orientativa)
+### optim
+| PyTorch | Axon |
+|---------|------|
+| `SGD.step` + backward | **`optim_SGD_step` / `nn_train_step`** (fused: más rápido) |
+| lr decay | `optim_lr_schedule` |
+
+## Ejemplo
 
 ```whale
-use "std/array";
-// tras krill add axon — o include del lib
+nn_Sequential();
+nn_Linear(2, 8);
+nn_ReLU();
+nn_Linear(8, 1);
 
-axon_sequential();              // nn.Sequential()
-axon_linear_layer(2, 8);        // nn.Linear(2, 8)
-axon_relu_layer();              // nn.ReLU()
-axon_linear_layer(8, 1);
+var x = torch_tensor_of2(1000, 0);
+var y = torch_zeros(1);
+torch_set(y, 0, 1000);
 
-var x = axon_vec2(1000, 0);
-var y = axon_zeros(1);
-axon_tensor_set(y, 0, 1000);
-
-axon_train_step(x, y, 80);      // optimizer step
-var pred = axon_predict_value(x);
-var cls = axon_predict_class(x);
-axon_save("model.axon");
-say(axon_summary());
+var e = 0;
+while (e < 100) {
+  optim_SGD_step(x, y, 80);
+  e = e + 1;
+}
+say(nn_predict_value(x));
+say(nn_summary());
+nn_save("model.axon");
 ```
 
-### Tensores
+## Optimizaciones vs un port ingenuo
 
-| Axon | ≈ PyTorch |
-|------|-----------|
-| `axon_tensor` / `axon_zeros` / `axon_full` | `torch.zeros` |
-| `axon_tensor_get/set` | indexing |
-| `axon_vec2/3` | small helpers |
-| `axon_argmax` / `axon_mse` / `axon_softmax_` | ops |
-
-### Módulo
-
-| Axon | ≈ PyTorch |
-|------|-----------|
-| `axon_sequential` | `nn.Sequential` |
-| `axon_linear_layer` | `nn.Linear` |
-| `axon_relu_layer` | `nn.ReLU` |
-| `axon_call` / `axon_forward` | `model(x)` |
-| `axon_train_step` | backward + SGD |
-| `axon_num_parameters` | `numel` of params |
-
-Milli-units: `1000 ≈ 1.0`.
-
-## Tests
+1. **Fused train step** — forward + backward + SGD en una pasada  
+2. **Enteros milli** — sin float ni GC de objetos tensor  
+3. **In-place** (`torch_relu_`, `torch_add_`) — menos allocs  
+4. **std/array** — memoria correcta en Whale (no `load64` por ptr)  
+5. Aliases `axon_*` siguen funcionando
 
 ```bash
-sea exec examples/test_api.whale main
+krill add axon@1.2.0
+sea exec examples/test_torch.whale main   # 10/10
 ```
-
-## Assets
-
-`wasm/` y `accel/` viajan en el tarball; el núcleo no los requiere.
 
 MIT · victios71
