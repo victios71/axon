@@ -1,0 +1,505 @@
+app OrDemo;
+route "/" = H;
+page H { title = "axon or"; body = { div { "friendly API" } }; }
+// ============================================================
+// axon 1.0 — redes neuronales para Whale
+// Núcleo: Whale puro (sin depender de wasm en compile-time)
+// Assets opcionales: wasm/kernels.wasm · accel/*.so (van en el tarball)
+// ============================================================
+
+const AXON_VER = 10;
+const OP_DENSE = 1;
+const OP_RELU = 2;
+const OP_SOFTMAX = 3;
+const OP_SIGMOID = 4;
+
+fn axon_info() ptr {
+  return "axon 1.0 · NN API · train/infer/save · wasm+opencl assets · ver=10";
+}
+fn axon_version() i64 { return AXON_VER; }
+
+fn axon_init() i64 {
+  write_file("/tmp/axon_seed", "37");
+  // intentar materializar assets si el store de krill está disponible
+  if (file_exists("wasm/kernels.wasm") != 1) {
+    if (file_exists("data/kernels.b64") == 1) {
+      // usuario puede decodificar con std/conv; dejamos el fichero de datos
+    }
+  }
+  return 1;
+}
+
+fn axon_rand() i64 {
+  var s: ptr = read_file("/tmp/axon_seed");
+  var x: i64 = to_int(s);
+  if (x < 1) { x = 37; }
+  x = x * 1664525 + 1013904223;
+  if (x < 0) { x = 0 - x; }
+  write_file("/tmp/axon_seed", to_str(x));
+  return x;
+}
+fn axon_rand_range(lo: i64, hi: i64) i64 {
+  var span: i64 = hi - lo + 1;
+  if (span < 1) { span = 1; }
+  return lo + (axon_rand() % span);
+}
+
+// ---- math (milli-units) ----
+fn axon_abs(x: i64) i64 { if (x < 0) { return 0 - x; } return x; }
+fn axon_max(a: i64, b: i64) i64 { if (a > b) { return a; } return b; }
+fn axon_min(a: i64, b: i64) i64 { if (a < b) { return a; } return b; }
+fn axon_relu_val(x: i64) i64 { if (x < 0) { return 0; } return x; }
+fn axon_dot_step(acc: i64, a: i64, b: i64) i64 {
+  return acc + a * b / 1000;
+}
+fn axon_sgd_step(w: i64, g: i64, lr: i64) i64 {
+  return w - g * lr / 1000;
+}
+fn axon_sigmoid_val(x: i64) i64 {
+  var y: i64 = 500 + x / 4;
+  if (y < 0) { return 0; }
+  if (y > 1000) { return 1000; }
+  return y;
+}
+
+// optional WASM accel (only if wasm/kernels.wasm exists at compile cwd)
+// users: copy package wasm/ into project root before sea check
+fn axon_has_wasm() i64 {
+  if (file_exists("wasm/kernels.wasm") == 1) { return 1; }
+  return 0;
+}
+
+// ---- vectors [n, v0..] ----
+fn axon_vlen(v: ptr) i64 { return load64(v); }
+fn axon_vget(v: ptr, i: i64) i64 { return load64(v + (i + 1) * 8); }
+fn axon_vset(v: ptr, i: i64, x: i64) i64 { store64(v + (i + 1) * 8, x); return x; }
+fn axon_vfill(v: ptr, n: i64, x: i64) i64 {
+  store64(v, n);
+  var i: i64 = 0;
+  while (i < n) { store64(v + (i + 1) * 8, x); i = i + 1; }
+  return n;
+}
+fn axon_vcopy(dst: ptr, src: ptr) i64 {
+  var n: i64 = load64(src);
+  store64(dst, n);
+  var i: i64 = 0;
+  while (i < n) {
+    store64(dst + (i + 1) * 8, load64(src + (i + 1) * 8));
+    i = i + 1;
+  }
+  return n;
+}
+fn axon_vdot(a: ptr, b: ptr) i64 {
+  var n: i64 = load64(a);
+  var s: i64 = 0;
+  var i: i64 = 0;
+  while (i < n) {
+    s = axon_dot_step(s, load64(a + (i + 1) * 8), load64(b + (i + 1) * 8));
+    i = i + 1;
+  }
+  return s;
+}
+fn axon_vrelu(v: ptr) i64 {
+  var n: i64 = load64(v);
+  var i: i64 = 0;
+  while (i < n) {
+    var x: i64 = load64(v + (i + 1) * 8);
+    if (x < 0) { store64(v + (i + 1) * 8, 0); }
+    i = i + 1;
+  }
+  return n;
+}
+fn axon_vsigmoid(v: ptr) i64 {
+  var n: i64 = load64(v);
+  var i: i64 = 0;
+  while (i < n) {
+    store64(v + (i + 1) * 8, axon_sigmoid_val(load64(v + (i + 1) * 8)));
+    i = i + 1;
+  }
+  return n;
+}
+fn axon_argmax(v: ptr) i64 {
+  var n: i64 = load64(v);
+  var best: i64 = 0;
+  var bv: i64 = load64(v + 8);
+  var i: i64 = 1;
+  while (i < n) {
+    var x: i64 = load64(v + (i + 1) * 8);
+    if (x > bv) { bv = x; best = i; }
+    i = i + 1;
+  }
+  return best;
+}
+fn axon_mse(pred: ptr, tgt: ptr) i64 {
+  var n: i64 = load64(pred);
+  var s: i64 = 0;
+  var i: i64 = 0;
+  while (i < n) {
+    var d: i64 = load64(pred + (i + 1) * 8) - load64(tgt + (i + 1) * 8);
+    s = s + d * d;
+    i = i + 1;
+  }
+  if (n < 1) { n = 1; }
+  return s / n;
+}
+fn axon_mae(pred: ptr, tgt: ptr) i64 {
+  var n: i64 = load64(pred);
+  var s: i64 = 0;
+  var i: i64 = 0;
+  while (i < n) {
+    s = s + axon_abs(load64(pred + (i + 1) * 8) - load64(tgt + (i + 1) * 8));
+    i = i + 1;
+  }
+  if (n < 1) { n = 1; }
+  return s / n;
+}
+fn axon_softmax_inplace(v: ptr) i64 {
+  var n: i64 = load64(v);
+  if (n < 1) { return 0; }
+  var maxv: i64 = load64(v + 8);
+  var i: i64 = 1;
+  while (i < n) {
+    if (load64(v + (i + 1) * 8) > maxv) { maxv = load64(v + (i + 1) * 8); }
+    i = i + 1;
+  }
+  var sum: i64 = 0;
+  i = 0;
+  while (i < n) {
+    var x: i64 = load64(v + (i + 1) * 8) - maxv + 500;
+    if (x < 1) { x = 1; }
+    store64(v + (i + 1) * 8, x);
+    sum = sum + x;
+    i = i + 1;
+  }
+  if (sum < 1) { sum = 1; }
+  i = 0;
+  while (i < n) {
+    store64(v + (i + 1) * 8, load64(v + (i + 1) * 8) * 1000 / sum);
+    i = i + 1;
+  }
+  return n;
+}
+fn axon_onehot(v: ptr, n: i64, cls: i64) i64 {
+  axon_vfill(v, n, 0);
+  if (cls >= 0) { if (cls < n) { axon_vset(v, cls, 1000); } }
+  return cls;
+}
+
+// ---- dense on flat buffer (array path — max speed in main) ----
+fn axon_weight_count_dense(in_f: i64, out_f: i64) i64 {
+  return out_f * in_f + out_f;
+}
+fn axon_init_dense(w: ptr, woff: i64, in_f: i64, out_f: i64, scale: i64) i64 {
+  var k: i64 = 0;
+  var n: i64 = out_f * in_f;
+  while (k < n) {
+    store64(w + (woff + k) * 8, axon_rand_range(0 - scale, scale));
+    k = k + 1;
+  }
+  k = 0;
+  while (k < out_f) {
+    store64(w + (woff + n + k) * 8, 0);
+    k = k + 1;
+  }
+  return n + out_f;
+}
+fn axon_dense_forward(x: ptr, w: ptr, woff: i64, in_f: i64, out_f: i64, y: ptr) i64 {
+  store64(y, out_f);
+  var j: i64 = 0;
+  while (j < out_f) {
+    var sum: i64 = load64(w + (woff + out_f * in_f + j) * 8);
+    var i: i64 = 0;
+    while (i < in_f) {
+      sum = axon_dot_step(sum, load64(x + (i + 1) * 8), load64(w + (woff + j * in_f + i) * 8));
+      i = i + 1;
+    }
+    store64(y + (j + 1) * 8, sum);
+    j = j + 1;
+  }
+  return out_f;
+}
+fn axon_sgd_w(w: ptr, idx: i64, grad: i64, lr: i64) i64 {
+  var old: i64 = load64(w + idx * 8);
+  store64(w + idx * 8, axon_sgd_step(old, grad, lr));
+  return load64(w + idx * 8);
+}
+
+// ============================================================
+// FRIENDLY API (KV model — usable from any fn)
+// ============================================================
+fn axon_model_set(key: ptr, v: i64) i64 { kv_set(concat("am:", key), to_str(v)); return v; }
+fn axon_model_get(key: ptr) i64 { return to_int(kv_get(concat("am:", key))); }
+fn axon_wset(i: i64, v: i64) i64 { kv_set(concat("aw:", to_str(i)), to_str(v)); return v; }
+fn axon_wget(i: i64) i64 { return to_int(kv_get(concat("aw:", to_str(i)))); }
+
+fn axon_model_reset() i64 {
+  axon_model_set("nops", 0);
+  axon_model_set("nw", 0);
+  axon_model_set("in", 0);
+  axon_model_set("out", 0);
+  axon_model_set("ready", 0);
+  return 1;
+}
+
+fn axon_new() i64 {
+  axon_init();
+  axon_model_reset();
+  axon_model_set("ready", 1);
+  return 1;
+}
+
+fn axon_layer_dense(in_f: i64, out_f: i64) i64 {
+  var nops: i64 = axon_model_get("nops");
+  var nw: i64 = axon_model_get("nw");
+  var need: i64 = out_f * in_f + out_f;
+  axon_model_set(concat("op", to_str(nops)), OP_DENSE);
+  axon_model_set(concat("oi", to_str(nops)), in_f);
+  axon_model_set(concat("oo", to_str(nops)), out_f);
+  axon_model_set(concat("ow", to_str(nops)), nw);
+  var k: i64 = 0;
+  while (k < out_f * in_f) {
+    axon_wset(nw + k, axon_rand_range(0 - 80, 80));
+    k = k + 1;
+  }
+  k = 0;
+  while (k < out_f) { axon_wset(nw + out_f * in_f + k, 0); k = k + 1; }
+  axon_model_set("nw", nw + need);
+  axon_model_set("nops", nops + 1);
+  if (nops == 0) { axon_model_set("in", in_f); }
+  axon_model_set("out", out_f);
+  return nops;
+}
+fn axon_layer_relu() i64 {
+  var nops: i64 = axon_model_get("nops");
+  axon_model_set(concat("op", to_str(nops)), OP_RELU);
+  axon_model_set("nops", nops + 1);
+  return nops;
+}
+fn axon_layer_softmax() i64 {
+  var nops: i64 = axon_model_get("nops");
+  axon_model_set(concat("op", to_str(nops)), OP_SOFTMAX);
+  axon_model_set("nops", nops + 1);
+  return nops;
+}
+fn axon_layer_sigmoid() i64 {
+  var nops: i64 = axon_model_get("nops");
+  axon_model_set(concat("op", to_str(nops)), OP_SIGMOID);
+  axon_model_set("nops", nops + 1);
+  return nops;
+}
+fn axon_add_dense(in_f: i64, out_f: i64) i64 { return axon_layer_dense(in_f, out_f); }
+fn axon_add_relu() i64 { return axon_layer_relu(); }
+fn axon_add_softmax() i64 { return axon_layer_softmax(); }
+fn axon_add_sigmoid() i64 { return axon_layer_sigmoid(); }
+
+fn axon_forward(x: ptr, y: ptr, scratch: ptr) i64 {
+  var nops: i64 = axon_model_get("nops");
+  axon_vcopy(scratch, x);
+  var li: i64 = 0;
+  while (li < nops) {
+    var op: i64 = axon_model_get(concat("op", to_str(li)));
+    if (op == OP_DENSE) {
+      var in_f: i64 = axon_model_get(concat("oi", to_str(li)));
+      var out_f: i64 = axon_model_get(concat("oo", to_str(li)));
+      var woff: i64 = axon_model_get(concat("ow", to_str(li)));
+      store64(y, out_f);
+      var j: i64 = 0;
+      while (j < out_f) {
+        var sum: i64 = axon_wget(woff + out_f * in_f + j);
+        var i: i64 = 0;
+        while (i < in_f) {
+          sum = axon_dot_step(sum, axon_vget(scratch, i), axon_wget(woff + j * in_f + i));
+          i = i + 1;
+        }
+        axon_vset(y, j, sum);
+        j = j + 1;
+      }
+      axon_vcopy(scratch, y);
+    }
+    if (op == OP_RELU) { axon_vrelu(scratch); axon_vcopy(y, scratch); }
+    if (op == OP_SOFTMAX) { axon_softmax_inplace(scratch); axon_vcopy(y, scratch); }
+    if (op == OP_SIGMOID) { axon_vsigmoid(scratch); axon_vcopy(y, scratch); }
+    li = li + 1;
+  }
+  return axon_vlen(y);
+}
+fn axon_forward_kv(x: ptr, y: ptr, scratch: ptr) i64 { return axon_forward(x, y, scratch); }
+
+fn axon_predict_class(x: ptr) i64 {
+  var y: ptr = array(64);
+  var sc: ptr = array(64);
+  axon_forward(x, y, sc);
+  return axon_argmax(y);
+}
+fn axon_predict_value(x: ptr) i64 {
+  var y: ptr = array(64);
+  var sc: ptr = array(64);
+  axon_forward(x, y, sc);
+  return axon_vget(y, 0);
+}
+
+fn axon_train_step(x: ptr, y_tgt: ptr, lr: i64) i64 {
+  var pred: ptr = array(32);
+  var sc: ptr = array(64);
+  axon_forward(x, pred, sc);
+  var nops: i64 = axon_model_get("nops");
+  var li: i64 = nops - 1;
+  while (li >= 0) {
+    if (axon_model_get(concat("op", to_str(li))) == OP_DENSE) {
+      var in_f: i64 = axon_model_get(concat("oi", to_str(li)));
+      var out_f: i64 = axon_model_get(concat("oo", to_str(li)));
+      var woff: i64 = axon_model_get(concat("ow", to_str(li)));
+      var j: i64 = 0;
+      while (j < out_f) {
+        var g: i64 = axon_vget(pred, j) - axon_vget(y_tgt, j);
+        var bo: i64 = woff + out_f * in_f + j;
+        axon_wset(bo, axon_sgd_step(axon_wget(bo), g, lr));
+        var i: i64 = 0;
+        while (i < in_f) {
+          var xin: i64 = 0;
+          if (i < axon_vlen(x)) { xin = axon_vget(x, i); }
+          var idx: i64 = woff + j * in_f + i;
+          axon_wset(idx, axon_sgd_step(axon_wget(idx), g * xin / 1000, lr));
+          i = i + 1;
+        }
+        j = j + 1;
+      }
+      return axon_mse(pred, y_tgt);
+    }
+    li = li - 1;
+  }
+  return 0;
+}
+
+// train many epochs on one sample (simple)
+fn axon_fit_one(x: ptr, y_tgt: ptr, epochs: i64, lr: i64) i64 {
+  var loss: i64 = 0;
+  var e: i64 = 0;
+  while (e < epochs) {
+    loss = axon_train_step(x, y_tgt, lr);
+    e = e + 1;
+  }
+  return loss;
+}
+
+fn axon_save(path: ptr) i64 {
+  var nops: i64 = axon_model_get("nops");
+  var nw: i64 = axon_model_get("nw");
+  var in_f: i64 = axon_model_get("in");
+  var out_f: i64 = axon_model_get("out");
+  var out: ptr = concat("AXON10\n", concat(to_str(nops), " "));
+  out = concat(out, concat(to_str(nw), " "));
+  out = concat(out, concat(to_str(in_f), " "));
+  out = concat(out, concat(to_str(out_f), "\n"));
+  var li: i64 = 0;
+  while (li < nops) {
+    out = concat(out, concat(to_str(axon_model_get(concat("op", to_str(li)))), " "));
+    out = concat(out, concat(to_str(axon_model_get(concat("oi", to_str(li)))), " "));
+    out = concat(out, concat(to_str(axon_model_get(concat("oo", to_str(li)))), " "));
+    out = concat(out, concat(to_str(axon_model_get(concat("ow", to_str(li)))), "\n"));
+    li = li + 1;
+  }
+  var wi: i64 = 0;
+  while (wi < nw) {
+    out = concat(out, to_str(axon_wget(wi)));
+    if (wi + 1 < nw) { out = concat(out, " "); }
+    wi = wi + 1;
+  }
+  out = concat(out, "\n");
+  write_file(path, out);
+  return nw;
+}
+fn axon_save_axon(path: ptr) i64 { return axon_save(path); }
+fn axon_checkpoint(path: ptr) i64 { return kv_save(path); }
+fn axon_restore(path: ptr) i64 { return kv_load(path); }
+
+fn axon_summary() ptr {
+  return concat(
+    concat(concat("layers=", to_str(axon_model_get("nops"))),
+      concat(" weights=", to_str(axon_model_get("nw")))),
+    concat(concat(" in=", to_str(axon_model_get("in"))),
+      concat(" out=", to_str(axon_model_get("out")))));
+}
+
+fn axon_num_layers() i64 { return axon_model_get("nops"); }
+fn axon_num_weights() i64 { return axon_model_get("nw"); }
+
+// GPU probe from Whale (no C in user code)
+fn axon_gpu_available() i64 {
+  shell("command -v clinfo >/dev/null 2>&1; echo $? > /tmp/axon_g");
+  if (to_int(read_file("/tmp/axon_g")) == 0) { return 1; }
+  if (file_exists("accel/libaxon_cl.so") == 1) { return 1; }
+  return 0;
+}
+fn axon_backend() ptr {
+  if (axon_gpu_available() == 1) { return "opencl-available+whale"; }
+  if (axon_has_wasm() == 1) { return "wasm-assets+whale"; }
+  return "whale";
+}
+
+// dataset helper: set feature vector from ints
+fn axon_vec2(v: ptr, a: i64, b: i64) i64 {
+  axon_vfill(v, 2, 0);
+  axon_vset(v, 0, a);
+  axon_vset(v, 1, b);
+  return 2;
+}
+fn axon_vec3(v: ptr, a: i64, b: i64, c: i64) i64 {
+  axon_vfill(v, 3, 0);
+  axon_vset(v, 0, a); axon_vset(v, 1, b); axon_vset(v, 2, c);
+  return 3;
+}
+fn main() i64 {
+  say(axon_info());
+  axon_new();
+  axon_layer_dense(2, 4);
+  axon_layer_relu();
+  axon_layer_dense(4, 1);
+  say(axon_summary());
+  say(axon_backend());
+
+  var x: ptr = array(4);
+  var y: ptr = array(4);
+  var loss: i64 = 0;
+  var ep: i64 = 0;
+  while (ep < 200) {
+    var s: i64 = 0;
+    while (s < 4) {
+      var a: i64 = 0; var b: i64 = 0;
+      if (s == 1) { b = 1000; }
+      if (s == 2) { a = 1000; }
+      if (s == 3) { a = 1000; b = 1000; }
+      axon_vec2(x, a, b);
+      var t: i64 = 0;
+      if (a > 0) { t = 1000; }
+      if (b > 0) { t = 1000; }
+      axon_vfill(y, 1, t);
+      loss = axon_train_step(x, y, 90);
+      s = s + 1;
+    }
+    ep = ep + 1;
+  }
+  say("loss"); say(loss);
+
+  var ok: i64 = 0;
+  var s2: i64 = 0;
+  while (s2 < 4) {
+    var a: i64 = 0; var b: i64 = 0;
+    if (s2 == 1) { b = 1000; }
+    if (s2 == 2) { a = 1000; }
+    if (s2 == 3) { a = 1000; b = 1000; }
+    axon_vec2(x, a, b);
+    var p: i64 = axon_predict_value(x);
+    var want: i64 = 0;
+    if (a > 0) { want = 1; }
+    if (b > 0) { want = 1; }
+    var got: i64 = 0;
+    if (p >= 500) { got = 1; }
+    if (got == want) { ok = ok + 1; }
+    s2 = s2 + 1;
+  }
+  say("or_ok"); say(ok);
+  axon_save("/tmp/or.axon");
+  say("saved");
+  return 0;
+}

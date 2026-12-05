@@ -1,13 +1,14 @@
 # krill.toml — package manifest (krill)
 [package]
 name = "axon"
-version = "0.9.0"
+version = "1.0.0"
 edition = "0.14"
 kind = "lib"
-description = "Neural nets for Whale — WASM-first kernels, train/infer, AXON9, optional OpenCL"
+description = "Neural nets for Whale: friendly API, train/infer/save, wasm+opencl assets"
 license = "MIT"
 authors = ["victios71"]
-keywords = ["ai", "ml", "wasm", "neural", "train"]
+repo = "https://github.com/victios71/axon"
+keywords = ["ai", "ml", "neural", "train", "wasm", "gpu"]
 readme = "README.md"
 main = "src/lib.whale"
 
