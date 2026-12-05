@@ -1,73 +1,66 @@
-# Axon 1.0
+# Axon 1.1
 
-Redes neuronales para **Sea / Whale** con API amigable.
+API de redes neuronales **estilo PyTorch** para Whale/Sea.
 
-## Instalación
+## Fix de memoria (importante)
 
-```bash
-krill add axon@1.0.0
-# o: krill install  (tras añadir a krill.toml)
-```
+En TVM 0.25, `load64`/`store64` **a través de parámetros `ptr` no persisten**.
+Axon 1.1 usa solo **`std/array`** (`arr_get` / `arr_set` / `arr_new` / `arr_fill`).
 
-### Assets (WASM / aceleradores)
+Si veías `-65534` o loss=0 con predicciones a 0, era ese bug.
 
-El tarball incluye `wasm/kernels.wasm` y `accel/*.so`.  
-Krill guarda el store en `~/.krill/store/axon/<ver>/`. Copia los assets a tu proyecto:
-
-```bash
-mkdir -p wasm accel
-cp -r ~/.krill/store/axon/1.0.0/wasm/* wasm/ 2>/dev/null || true
-cp -r ~/.krill/store/axon/1.0.0/accel/* accel/ 2>/dev/null || true
-```
-
-El **núcleo funciona sin assets** (math en Whale). WASM/OpenCL aceleran si están presentes.
-
-> `wasm_call` exige la ruta literal en compile-time: el archivo `wasm/kernels.wasm` debe existir **antes** de `sea check` si usas wrappers WASM.
-
-## API rápida
+## API (orientativa)
 
 ```whale
-axon_new();
-axon_layer_dense(2, 8);
-axon_layer_relu();
-axon_layer_dense(8, 1);
+use "std/array";
+// tras krill add axon — o include del lib
 
-var x = array(4); var y = array(4);
-axon_vec2(x, 1000, 0);
-axon_vfill(y, 1, 1000);
-axon_train_step(x, y, 80);   // un paso SGD
-axon_fit_one(x, y, 100, 80); // N epochs
+axon_sequential();              // nn.Sequential()
+axon_linear_layer(2, 8);        // nn.Linear(2, 8)
+axon_relu_layer();              // nn.ReLU()
+axon_linear_layer(8, 1);
 
-say(axon_predict_value(x));
-say(axon_predict_class(x));
+var x = axon_vec2(1000, 0);
+var y = axon_zeros(1);
+axon_tensor_set(y, 0, 1000);
+
+axon_train_step(x, y, 80);      // optimizer step
+var pred = axon_predict_value(x);
+var cls = axon_predict_class(x);
 axon_save("model.axon");
 say(axon_summary());
-say(axon_backend());         // whale | wasm-assets | opencl-available
 ```
 
-### Capas
+### Tensores
 
-| Función | Descripción |
-|---------|-------------|
-| `axon_new` | init + modelo vacío |
-| `axon_layer_dense(in,out)` | capa densa |
-| `axon_layer_relu/sigmoid/softmax` | activaciones |
-| `axon_forward` / `axon_train_step` / `axon_fit_one` | inferencia y train |
-| `axon_predict_class` / `predict_value` | predicción |
-| `axon_save` / `checkpoint` / `restore` | persistencia |
-| `axon_v*` / `axon_dense_forward` | bajo nivel (array en main) |
+| Axon | ≈ PyTorch |
+|------|-----------|
+| `axon_tensor` / `axon_zeros` / `axon_full` | `torch.zeros` |
+| `axon_tensor_get/set` | indexing |
+| `axon_vec2/3` | small helpers |
+| `axon_argmax` / `axon_mse` / `axon_softmax_` | ops |
 
-### GPU sin escribir C
+### Módulo
 
-Desde Whale: `axon_gpu_available()` y `axon_backend()`.  
-Los `.so` OpenCL van en `accel/` (precompilados). El train/infer del modelo corre en Whale; OpenCL acelera ops si montas el helper.
+| Axon | ≈ PyTorch |
+|------|-----------|
+| `axon_sequential` | `nn.Sequential` |
+| `axon_linear_layer` | `nn.Linear` |
+| `axon_relu_layer` | `nn.ReLU` |
+| `axon_call` / `axon_forward` | `model(x)` |
+| `axon_train_step` | backward + SGD |
+| `axon_num_parameters` | `numel` of params |
 
-## Ejemplos
+Milli-units: `1000 ≈ 1.0`.
 
-- `examples/or_friendly.whale` — API nueva
-- `examples/letters.whale` — clasificador A/B/C (array path)
-- `examples/gates.whale` — AND/OR/XOR
+## Tests
 
-## Licencia
+```bash
+sea exec examples/test_api.whale main
+```
+
+## Assets
+
+`wasm/` y `accel/` viajan en el tarball; el núcleo no los requiere.
 
 MIT · victios71
