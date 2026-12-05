@@ -1,14 +1,14 @@
 # krill.toml — package manifest (krill)
 [package]
 name = "axon"
-version = "1.2.0"
+version = "1.3.0"
 edition = "0.14"
 kind = "lib"
-description = "PyTorch-class API for Whale: torch/nn/F/optim, std/array tensors, Sequential train"
+description = "PyTorch API for Whale — fixes arr_new(1), mean, linear scale, bias ptr"
 license = "MIT"
 authors = ["victios71"]
 repo = "https://github.com/victios71/axon"
-keywords = ["ai", "pytorch", "torch", "nn", "tensor", "ml"]
+keywords = ["ai", "pytorch", "torch", "nn", "tensor"]
 readme = "README.md"
 main = "src/lib.whale"
 

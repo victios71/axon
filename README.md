@@ -1,73 +1,36 @@
-# Axon 1.2 — API tipo PyTorch (optimizada para Whale)
+# Axon 1.3
 
-Milli-units (`1000 = 1.0`) · tensores en **`std/array`** · sin el bug de `load64`/`store64` por ptr.
+API tipo PyTorch para Whale, con **fixes críticos de memoria/std/array**.
 
-## Mapa PyTorch → Axon
+## Fixes 1.3
 
-### torch.*
-| PyTorch | Axon |
-|---------|------|
-| `torch.zeros/ones/full/empty` | `torch_zeros/ones/full/empty` |
-| `torch.rand/randn/arange` | `torch_rand/randn/arange` |
-| `t[i]`, `t.item()` | `torch_get` / `torch_set` / `torch_item` |
-| `t.clone()` | `torch_clone` |
-| `t + - * /` | `torch_add/sub/mul/div` (+ `*_` in-place) |
-| `relu/sigmoid/tanh/softmax` | `torch_relu/sigmoid/tanh/softmax` |
-| `sum/mean/max/min/argmax` | `torch_sum/mean/max/min/argmax` |
-| `torch.dot` / `F.linear` | `torch_dot` / `torch_linear` |
-| `F.mse_loss` | `torch_mse_loss` / `F_mse_loss` |
+| Bug | Fix |
+|-----|-----|
+| `arr_new(1)` corrompe get/set (8/32/1288…) | Capacidad mínima **2** en todos los allocs |
+| `torch_linear` ×256 / bias basura | Bias siempre tensor real; sin `ptr != 0` |
+| `torch_mean` no compilaba | `arr_sum(t, n)` |
+| `torch_zeros(1)` intermitente | Mismo fix de capacidad |
+| Train Killed / inestable | Consecuencia del ×256 — resuelto |
 
-### torch.nn
-| PyTorch | Axon |
-|---------|------|
-| `nn.Sequential` | `nn_Sequential()` |
-| `nn.Linear` | `nn_Linear(in, out)` |
-| `nn.ReLU/Sigmoid/Tanh/Softmax` | `nn_ReLU` / `nn_Sigmoid` / … |
-| `nn.Dropout` | `nn_Dropout(p_milli)` |
-| `model(x)` | `nn_forward` / `nn_call` |
-| `model.train/eval` | `nn_train` / `nn_eval` |
-| `parameters` | `nn_parameters` / `nn_numel` |
-| `state_dict` save | `nn_save` / `nn_state_dict_save` |
-
-### optim
-| PyTorch | Axon |
-|---------|------|
-| `SGD.step` + backward | **`optim_SGD_step` / `nn_train_step`** (fused: más rápido) |
-| lr decay | `optim_lr_schedule` |
-
-## Ejemplo
+## Uso
 
 ```whale
 nn_Sequential();
-nn_Linear(2, 8);
-nn_ReLU();
-nn_Linear(8, 1);
-
+nn_Linear(2, 1);
 var x = torch_tensor_of2(1000, 0);
 var y = torch_zeros(1);
 torch_set(y, 0, 1000);
-
-var e = 0;
-while (e < 100) {
-  optim_SGD_step(x, y, 80);
-  e = e + 1;
-}
-say(nn_predict_value(x));
-say(nn_summary());
-nn_save("model.axon");
+optim_SGD_step(x, y, 80);
+say(nn_predict_value(x));  // no más ×256
 ```
 
-## Optimizaciones vs un port ingenuo
+`torch_linear(x, w, bias, in, out)` — `bias` debe ser un tensor (`torch_zeros(out)` si no hay bias).  
+`torch_linear_nobias(x, w, in, out)` si no quieres bias.
 
-1. **Fused train step** — forward + backward + SGD en una pasada  
-2. **Enteros milli** — sin float ni GC de objetos tensor  
-3. **In-place** (`torch_relu_`, `torch_add_`) — menos allocs  
-4. **std/array** — memoria correcta en Whale (no `load64` por ptr)  
-5. Aliases `axon_*` siguen funcionando
+Milli-units: `1000 = 1.0`.
 
 ```bash
-krill add axon@1.2.0
-sea exec examples/test_torch.whale main   # 10/10
+krill add axon@1.3.0
 ```
 
 MIT · victios71

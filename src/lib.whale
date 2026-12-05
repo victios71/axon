@@ -11,7 +11,7 @@
 use "std/array";
 use "std/math";
 
-const AXON_VER = 12;
+const AXON_VER = 13;
 const OP_LINEAR = 1;
 const OP_RELU = 2;
 const OP_SOFTMAX = 3;
@@ -21,7 +21,7 @@ const OP_FLATTEN = 6;
 const OP_DROPOUT = 7;
 
 fn axon_info() ptr {
-  return "axon 1.2 · torch-complete · nn/F/optim · std/array · milli · ver=12";
+  return "axon 1.3 · torch-complete · arr_new(1) fixed · nn/F/optim · std/array · milli · ver=13";
 }
 fn axon_version() i64 { return AXON_VER; }
 fn torch_version() ptr { return "axon-1.2-torch-api"; }
@@ -79,24 +79,44 @@ fn axon_sgd_step(w: i64, g: i64, lr: i64) i64 { return w - g * lr / 1000; }
 // ============================================================
 // torch.Tensor  (backed by std/array)
 // ============================================================
-fn torch_empty(n: i64) ptr { return arr_new(n); }
+// BUG std/array: arr_new(1) corrupts get/set (returns 8/32/1288...).
+// Always allocate capacity >= 2; logical length follows arr_set.
+fn axon_arr_cap(n: i64) i64 {
+  if (n < 2) { return 2; }
+  return n;
+}
+fn torch_empty(n: i64) ptr {
+  return arr_new(axon_arr_cap(n));
+}
 fn torch_zeros(n: i64) ptr {
-  var t: ptr = arr_new(n);
-  arr_fill(t, n, 0);
+  var t: ptr = arr_new(axon_arr_cap(n));
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(t, i, 0);
+    i = i + 1;
+  }
   return t;
 }
 fn torch_ones(n: i64) ptr {
-  var t: ptr = arr_new(n);
-  arr_fill(t, n, 1000);
+  var t: ptr = arr_new(axon_arr_cap(n));
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(t, i, 1000);
+    i = i + 1;
+  }
   return t;
 }
 fn torch_full(n: i64, v: i64) ptr {
-  var t: ptr = arr_new(n);
-  arr_fill(t, n, v);
+  var t: ptr = arr_new(axon_arr_cap(n));
+  var i: i64 = 0;
+  while (i < n) {
+    arr_set(t, i, v);
+    i = i + 1;
+  }
   return t;
 }
 fn torch_arange(n: i64) ptr {
-  var t: ptr = arr_new(n);
+  var t: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(t, i, i * 1000);
@@ -105,7 +125,7 @@ fn torch_arange(n: i64) ptr {
   return t;
 }
 fn torch_rand(n: i64) ptr {
-  var t: ptr = arr_new(n);
+  var t: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(t, i, axon_rand() % 1001);
@@ -114,8 +134,7 @@ fn torch_rand(n: i64) ptr {
   return t;
 }
 fn torch_randn(n: i64) ptr {
-  // box-ish: two uniforms → approx centered milli
-  var t: ptr = arr_new(n);
+  var t: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     var a: i64 = axon_rand() % 1000;
@@ -150,7 +169,7 @@ fn torch_set(t: ptr, i: i64, v: i64) i64 { arr_set(t, i, v); return v; }
 
 fn torch_clone(t: ptr) ptr {
   var n: i64 = arr_len(t);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, arr_get(t, i));
@@ -176,7 +195,7 @@ fn torch_zero_(t: ptr) i64 { return torch_fill_(t, 0); }
 // ---- pointwise ----
 fn torch_add(a: ptr, b: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, arr_get(a, i) + arr_get(b, i));
@@ -195,7 +214,7 @@ fn torch_add_(a: ptr, b: ptr) i64 {
 }
 fn torch_sub(a: ptr, b: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, arr_get(a, i) - arr_get(b, i));
@@ -214,7 +233,7 @@ fn torch_sub_(a: ptr, b: ptr) i64 {
 }
 fn torch_mul(a: ptr, b: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, arr_get(a, i) * arr_get(b, i) / 1000);
@@ -233,7 +252,7 @@ fn torch_mul_(a: ptr, b: ptr) i64 {
 }
 fn torch_div(a: ptr, b: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     var d: i64 = arr_get(b, i);
@@ -245,7 +264,7 @@ fn torch_div(a: ptr, b: ptr) ptr {
 }
 fn torch_neg(a: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, 0 - arr_get(a, i));
@@ -255,7 +274,7 @@ fn torch_neg(a: ptr) ptr {
 }
 fn torch_abs(a: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, axon_abs(arr_get(a, i)));
@@ -265,7 +284,7 @@ fn torch_abs(a: ptr) ptr {
 }
 fn torch_relu(a: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, axon_relu_s(arr_get(a, i)));
@@ -285,7 +304,7 @@ fn torch_relu_(a: ptr) i64 {
 }
 fn torch_sigmoid(a: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, axon_sigmoid_s(arr_get(a, i)));
@@ -295,7 +314,7 @@ fn torch_sigmoid(a: ptr) ptr {
 }
 fn torch_tanh(a: ptr) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, axon_tanh_s(arr_get(a, i)));
@@ -310,7 +329,7 @@ fn torch_softmax(a: ptr) ptr {
 }
 fn torch_clamp(a: ptr, lo: i64, hi: i64) ptr {
   var n: i64 = arr_len(a);
-  var o: ptr = arr_new(n);
+  var o: ptr = arr_new(axon_arr_cap(n));
   var i: i64 = 0;
   while (i < n) {
     arr_set(o, i, axon_clamp_s(arr_get(a, i), lo, hi));
@@ -324,7 +343,7 @@ fn torch_sum(t: ptr) i64 { return arr_sum(t, arr_len(t)); }
 fn torch_mean(t: ptr) i64 {
   var n: i64 = arr_len(t);
   if (n < 1) { return 0; }
-  return arr_sum(t) / n;
+  return arr_sum(t, n) / n;
 }
 fn torch_max(t: ptr) i64 { return arr_max(t, arr_len(t)); }
 fn torch_min(t: ptr) i64 { return arr_min(t, arr_len(t)); }
@@ -368,11 +387,26 @@ fn torch_dot(a: ptr, b: ptr) i64 {
 
 // linear: y[out] = x[in] @ W[out,in]^T + b[out]
 fn torch_linear(x: ptr, weight: ptr, bias: ptr, in_f: i64, out_f: i64) ptr {
-  var y: ptr = arr_new(out_f);
+  // bias always a real tensor (use torch_zeros(out_f) if none). Never compare ptr to 0.
+  var y: ptr = arr_new(axon_arr_cap(out_f));
+  var j: i64 = 0;
+  while (j < out_f) {
+    var sum: i64 = arr_get(bias, j);
+    var i: i64 = 0;
+    while (i < in_f) {
+      sum = axon_dot_step(sum, arr_get(x, i), arr_get(weight, j * in_f + i));
+      i = i + 1;
+    }
+    arr_set(y, j, sum);
+    j = j + 1;
+  }
+  return y;
+}
+fn torch_linear_nobias(x: ptr, weight: ptr, in_f: i64, out_f: i64) ptr {
+  var y: ptr = arr_new(axon_arr_cap(out_f));
   var j: i64 = 0;
   while (j < out_f) {
     var sum: i64 = 0;
-    if (bias != 0) { sum = arr_get(bias, j); }
     var i: i64 = 0;
     while (i < in_f) {
       sum = axon_dot_step(sum, arr_get(x, i), arr_get(weight, j * in_f + i));
@@ -613,7 +647,7 @@ fn nn_forward(x: ptr) ptr {
     // OP_FLATTEN: no-op on 1D
     li = li + 1;
   }
-  var y: ptr = arr_new(cur_n);
+  var y: ptr = arr_new(axon_arr_cap(cur_n));
   var i2: i64 = 0;
   while (i2 < cur_n) {
     arr_set(y, i2, arr_get(cur, i2));
